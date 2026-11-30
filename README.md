@@ -1,41 +1,46 @@
-# A Thousand Years Radio
+# A Thousand Years Radio (low-memory build)
 
-A small Discord bot that joins one configured voice channel and continuously repeats a local audio file.
+A minimal Discord voice bot that continuously loops a local Ogg Opus audio file. This build avoids runtime transcoding and does not spawn FFmpeg, reducing CPU and memory overhead on small free hosting plans.
 
 ## Requirements
 
 - Node.js 22.12 or newer
-- A Discord application/bot invited to your server
-- A voice channel the bot can access
+- A Discord bot invited to your server
+- A voice channel with View Channel, Connect, and Speak permissions
 - An audio file you own or are licensed to stream
 
-## Setup
+## Prepare the audio once
 
-1. Install dependencies with `npm install`.
-2. Copy `.env.example` values into your hosting provider's environment/secrets settings.
-3. Put your permitted audio file at `music/song.mp3`.
-4. Start the bot with `npm start`.
+The bot now expects `music/song.ogg` encoded as Ogg Opus. Convert your MP3 on your own computer (not on the 256 MB host) using FFmpeg:
 
-The bot reads these environment variables:
+```bash
+ffmpeg -i song.mp3 -vn -c:a libopus -b:a 96k -ac 2 -ar 48000 -application audio music/song.ogg
+```
+
+Upload the resulting `music/song.ogg` into the project's `music` folder. The bot streams the encoded Opus packets directly, with no FFmpeg process running on the host.
+
+Only use audio you have the rights to stream and distribute to your hosting service.
+
+## Configure
+
+Set these environment variables in your host's panel:
 
 - `BOT_TOKEN`: Discord bot token (keep secret).
-- `GUILD_ID`: ID of your Discord server.
-- `VOICE_CHANNEL_ID`: ID of the voice channel to join.
+- `GUILD_ID`: Discord server ID.
+- `VOICE_CHANNEL_ID`: target voice channel ID.
 
-## Discord permissions
+Install dependencies with `npm install`, then start with `npm start`. The start script limits the V8 old-generation heap to 128 MB to leave room for native buffers and the operating system. If your host reports out-of-memory errors, remove the `--max-old-space-size=128` flag and use the host's normal Node startup command.
 
-Invite the bot with the `bot` scope and grant **View Channel**, **Connect**, and **Speak** for the target voice channel. Do not share your bot token publicly.
+## Hosting notes
 
-## Quaxly
+- Use Node.js 22.12+.
+- Set startup command to `npm start`.
+- Do not run multiple copies of the bot.
+- Avoid adding dashboard libraries, web servers, or extra Discord intents.
+- A 256 MB plan is tight; actual memory use also includes Node.js, Discord voice networking, native buffers, and the host's own overhead. This setup reduces usage but cannot guarantee it will fit every provider's limits.
 
-Create a Node.js service, upload this repository, set the start command to `npm start`, choose Node.js 22.12+, and add the three environment variables above. Keep the service running. Hosting availability and restarts depend on your Quaxly plan.
+## Behavior
 
-## Audio
-
-The repository intentionally does not contain copyrighted music. Add only audio you have the rights to stream and distribute to the hosting service. Name the file `song.mp3`; the bot will loop it continuously.
-
-## Notes
-
-- The bot automatically restarts the track when it ends.
-- It attempts to reconnect if the voice connection drops.
-- This is a normal Discord bot account, not a user-account self-bot.
+- Automatically loops the track when it reaches the end.
+- Attempts to reconnect after voice disconnects.
+- Uses a normal Discord bot account, not a user-account self-bot.
