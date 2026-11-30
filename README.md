@@ -1,55 +1,44 @@
-# A Thousand Years Radio (low-memory build)
+# Discord Music Bot
 
-A minimal Discord voice bot that loops a local Ogg Opus audio file. It streams pre-encoded Opus directly and does not run FFmpeg on the host.
+A lightweight Discord bot that stays in one voice channel and loops `music/song.ogg`.
 
 ## Requirements
 
 - Node.js 22.12 or newer
-- A Discord bot invited to your server
-- View Channel, Connect, and Speak permissions in the configured voice channel
-- Audio you own or are licensed to stream
+- A Discord bot with **View Channel**, **Connect**, and **Speak** permissions in the target voice channel
+- An Ogg Opus audio file at `music/song.ogg`
 
-## Audio file
+## Setup
 
-The bot reads exactly `music/song.ogg`. The file is present in the GitHub repository at [music/song.ogg](music/song.ogg), so it should be included when FadeHost deploys the latest commit. If your host's file manager does not show it, redeploy/pull the latest repository or upload the file manually.
+1. Add your Discord bot token as the `BOT_TOKEN` environment variable in FadeHost.
+2. Deploy the repository and install dependencies with `npm install`.
+3. Start the bot with `npm start`.
 
-It must be Ogg Opus, not MP3 or Ogg Vorbis renamed to `.ogg`. To convert an MP3 on your own computer:
+The target voice channel is configured in `index.js`. Invite the bot using both OAuth scopes: `bot` and `applications.commands`.
+
+The audio file is included in this repository. It must be genuine Ogg Opus, not MP3 or Ogg Vorbis renamed to `.ogg`. The bot checks the Ogg/Opus identification header at startup and exits with an error if the file is missing or invalid.
+
+To convert an audio file on your own computer:
 
 ```bash
-ffmpeg -i song.mp3 -vn -c:a libopus -b:a 96k -ac 2 -ar 48000 -application audio music/song.ogg
+ffmpeg -i input.mp3 -vn -c:a libopus -b:a 96k -ac 2 -ar 48000 -application audio music/song.ogg
 ```
 
-The bot checks for Ogg and Opus headers at startup and prints a clear error if the file is missing or not Ogg Opus.
+## Commands
 
-## Configure
+- `/join` — connect to the configured channel and start playback.
+- `/leave` — stop playback and disconnect.
+- `/status` — show connection and playback status.
 
-Set this environment variable in FadeHost:
+The bot joins automatically on startup and stays connected while playback is idle. It reconnects after an unexpected voice disconnect. It leaves only after `/leave` or when the hosting process stops/restarts.
 
-- `BOT_TOKEN`: Discord bot token (keep secret).
+## Hosting
 
-The target voice channel is configured in `index.js` as `1460296255094919318`.
-
-Install dependencies with `npm install`, then start with `npm start`. The start script limits the V8 old-generation heap to 128 MB. If your host reports out-of-memory errors, remove the `--max-old-space-size=128` flag and use the host's normal Node startup command.
-
-## Slash commands
-
-- `/join` — join the configured voice channel and start playback. Safe to run when already connected.
-- `/leave` — stop playback and leave. Automatic reconnect stays paused until `/join` or a restart.
-- `/status` — show voice connection and player state without changing them.
-
-Invite the bot with both `bot` and `applications.commands` OAuth scopes. Grant View Channel, Connect, and Speak in the target voice channel.
-
-## Always-connected behavior
-
-On startup, the bot joins the configured voice channel. It stays connected even if playback is idle or the track has ended; playback state does not control whether the voice connection is kept. If Discord drops the voice connection, the bot attempts to create a fresh connection. It leaves only when `/leave` is used or the hosting process stops/restarts.
-
-## Hosting notes
-
-- Use Node.js 22.12+ and start with `npm start`.
-- Run only one bot process.
-- Avoid dashboards, web servers, extra intents, and unnecessary dependencies.
-- 256 MB is tight; native voice buffers and host overhead mean memory use depends on the provider.
+- Run a single bot process.
+- The bot streams Opus directly; FFmpeg is only needed if you convert audio before uploading it.
+- The start command limits the V8 old-generation heap to 128 MB. If FadeHost reports memory errors, try its normal Node startup command instead.
+- 256 MB is a tight limit; actual memory use depends on Node.js, native voice buffers, and host overhead.
 
 ## Presence
 
-The bot displays a Discord **Streaming** activity named "Trying to be a human." It uses a normal Discord bot account, not a user-account self-bot.
+The bot uses a normal Discord bot account and displays the activity **Trying to be a human.**
