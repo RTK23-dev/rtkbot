@@ -81,11 +81,13 @@ function validateTrack() {
   }
 }
 
+let trackValid = true;
 try {
   validateTrack();
 } catch (error) {
+  trackValid = false;
   console.error("Audio validation failed:", error.message);
-  process.exit(1);
+  console.error("The bot will stay online and join the voice channel, but playback is disabled until music/song.ogg is replaced with a genuine Ogg Opus file.");
 }
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -117,7 +119,7 @@ function schedulePlayback(delay = 250) {
 }
 
 function playTrack() {
-  if (shuttingDown || manuallyLeft) return;
+  if (shuttingDown || manuallyLeft || !trackValid) return;
   if (!connection || connection.state.status !== VoiceConnectionStatus.Ready) return;
   if (player.state.status === AudioPlayerStatus.Playing ||
       player.state.status === AudioPlayerStatus.Buffering) return;
@@ -309,7 +311,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await interaction.editReply([
         `**Voice:** ${connection?.state.status ?? "Not connected"}`,
         `**Playback:** ${player.state.status}`,
-        "**Audio file:** music/song.ogg",
+        `**Audio file:** music/song.ogg (${trackValid ? "valid Ogg Opus" : "invalid — playback disabled"})`,
         `**Target channel:** <#${VOICE_CHANNEL_ID}>`,
         "**Loop:** Enabled",
       ].join("\n"));
