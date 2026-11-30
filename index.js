@@ -12,7 +12,7 @@ const {
 const fs = require("node:fs");
 const path = require("node:path");
 
-const required = ["BOT_TOKEN", "GUILD_ID", "VOICE_CHANNEL_ID"];
+const required = ["BOT_TOKEN"];
 for (const key of required) {
   if (!process.env[key]) {
     console.error(`Missing required environment variable: ${key}`);
@@ -21,6 +21,7 @@ for (const key of required) {
 }
 
 // Pre-encoded Ogg Opus avoids spawning FFmpeg or transcoding during playback.
+const VOICE_CHANNEL_ID = "1460296255094919318";
 const TRACK_PATH = path.join(__dirname, "music", "song.ogg");
 if (!fs.existsSync(TRACK_PATH)) {
   console.error("Missing music/song.ogg. See README for the one-time MP3 conversion command.");
@@ -47,8 +48,8 @@ function playTrack() {
 }
 
 async function connectToVoice() {
-  const guild = await client.guilds.fetch(process.env.GUILD_ID);
-  const channel = await guild.channels.fetch(process.env.VOICE_CHANNEL_ID);
+  const channel = await client.channels.fetch(VOICE_CHANNEL_ID);
+  const guild = channel?.guild;
   if (!channel || !channel.isVoiceBased()) {
     throw new Error("VOICE_CHANNEL_ID does not point to a voice channel.");
   }
