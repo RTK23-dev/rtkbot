@@ -1,8 +1,8 @@
 const {
   ActivityType,
   Client,
-  GatewayIntentBits,
   Events,
+  GatewayIntentBits,
   REST,
   Routes,
   SlashCommandBuilder,
@@ -20,42 +20,71 @@ const {
 const fs = require("node:fs");
 const path = require("node:path");
 
-if (!process.env.BOT_TOKEN) {
+const BOT_TOKEN = process.env.BOT_TOKEN;
+const VOICE_CHANNEL_ID = "1460296255094919318";
+const TRACK_PATH = path.join(__dirname, "music", "song.ogg");
+const RECONNECT_DELAY = 10_000;
+const READY_TIMEOUT = 45_000;
+
+if (!BOT_TOKEN) {
   console.error("Missing required environment variable: BOT_TOKEN");
   process.exit(1);
 }
 
-const VOICE_CHANNEL_ID = "1460296255094919318";
-const TRACK_PATH = path.join(__dirname, "music", "song.ogg");
-
 function validateTrack() {
-  if (!fs.existsSync(TRACK_PATH)) {
-    throw new Error("Missing music/song.ogg. Upload the actual file to FadeHost's music folder.");
-  }
+  let fd;
 
-  const stat = fs.statSync(TRACK_PATH);
-  if (!stat.isFile() || stat.size < 128) {
-    throw new Error("music/song.ogg is empty or is not a valid audio file.");
-  }
-
-  const fd = fs.openSync(TRACK_PATH, "r");
   try {
-    const header = Buffer.alloc(Math.min(stat.size, 128 * 1024));
-    const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
-    const beginning = header.subarray(0, bytesRead);
-    if (!beginning.includes(Buffer.from("OggS")) ||
-        !beginning.includes(Buffer.from("OpusHead"))) {
-      throw new Error("music/song.ogg must be an Ogg Opus file (not MP3 renamed to .ogg).");
+    const stat = fs.statSync(TRACK_PATH);
+    if (!stat.isFile() || stat.size < 128) {
+      throw new Error("music/song.ogg is empty or is not a valid audio file.");
     }
+
+    fd = fs.openSync(TRACK_PATH, "r");
+    const header = Buffer.alloc(Math.min(stat.size, 64 * 1024));
+    const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
+    const data = header.subarray(0, bytesRead);
+
+    // The first Ogg page must contain the complete Opus identification packet.
+    if (data.toString("ascii", 0, 4) !== "OggS" || data[4] !== 0) {
+      throw new Error("music/song.ogg must be an Ogg Opus file.");
+    }
+
+    const segmentCount = data[26];
+    const payloadOffset = 27 + segmentCount;
+    if (data.length < payloadOffset) {
+      throw new Error("music/song.ogg has an incomplete Ogg page header.");
+    }
+
+    let packetLength = 0;
+    let packetComplete = false;
+    for (let i = 0; i < segmentCount; i += 1) {
+      const segmentLength = data[27 + i];
+      packetLength += segmentLength;
+      if (segmentLength < 255) {
+        packetComplete = true;
+        break;
+      }
+    }
+
+    if (!packetComplete || packetLength < 19 ||
+        data.toString("ascii", payloadOffset, payloadOffset + 8) !== "OpusHead") {
+      throw new Error("music/song.ogg must contain an Ogg Opus OpusHead packet (not MP3/Vorbis renamed to .ogg).");
+    }
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      throw new Error("Missing music/song.ogg. Add the audio file to the deployed music folder.");
+    }
+    throw error;
   } finally {
-    fs.closeSync(fd);
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
 try {
   validateTrack();
 } catch (error) {
-  console.error(error.message);
+  console.error("Audio validation failed:", error.message);
   process.exit(1);
 }
 
@@ -66,17 +95,30 @@ const player = createAudioPlayer({
 
 let connection;
 let connectionAttempt;
-let retryTimer;
-let restartTimer;
+let reconnectTimer;
+let playbackTimer;
 let shuttingDown = false;
 let manuallyLeft = false;
 
+function clearPlaybackTimer() {
+  if (playbackTimer) clearTimeout(playbackTimer);
+  playbackTimer = undefined;
+}
+
+function schedulePlayback(delay = 250) {
+  clearPlaybackTimer();
+  if (shuttingDown || manuallyLeft) return;
+
+  playbackTimer = setTimeout(() => {
+    playbackTimer = undefined;
+    playTrack();
+  }, delay);
+  playbackTimer.unref?.();
+}
+
 function playTrack() {
   if (shuttingDown || manuallyLeft) return;
-  if (!connection || connection.state.status !== VoiceConnectionStatus.Ready) {
-    console.log("Playback waiting: voice connection is not Ready.");
-    return;
-  }
+  if (!connection || connection.state.status !== VoiceConnectionStatus.Ready) return;
   if (player.state.status === AudioPlayerStatus.Playing ||
       player.state.status === AudioPlayerStatus.Buffering) return;
 
@@ -85,26 +127,30 @@ function playTrack() {
     console.error("Audio file read error:", error.message);
   });
 
-  const resource = createAudioResource(input, {
-    inputType: StreamType.OggOpus,
-  });
-
-  player.play(resource);
-  console.log("Submitted music/song.ogg to the audio player.");
+  try {
+    const resource = createAudioResource(input, { inputType: StreamType.OggOpus });
+    player.play(resource);
+    console.log("Submitted music/song.ogg to the audio player.");
+  } catch (error) {
+    input.destroy();
+    console.error("Could not create audio resource:", error.stack || error.message);
+    schedulePlayback(3_000);
+  }
 }
 
-function scheduleReconnect(delay = 10_000) {
-  if (shuttingDown || manuallyLeft || retryTimer) return;
+function scheduleReconnect(delay = RECONNECT_DELAY) {
+  if (shuttingDown || manuallyLeft || reconnectTimer) return;
 
   console.log(`Voice reconnect scheduled in ${Math.round(delay / 1000)} seconds.`);
-  retryTimer = setTimeout(() => {
-    retryTimer = undefined;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined;
     connectToVoice().catch((error) => {
+      if (shuttingDown || manuallyLeft) return;
       console.error("Voice reconnect failed:", error.stack || error.message);
       scheduleReconnect(15_000);
     });
   }, delay);
-  retryTimer.unref?.();
+  reconnectTimer.unref?.();
 }
 
 function watchConnection(activeConnection) {
@@ -112,10 +158,9 @@ function watchConnection(activeConnection) {
     console.log(`Voice state: ${oldState.status} -> ${newState.status}`);
 
     if (newState.status === VoiceConnectionStatus.Ready) {
-      clearTimeout(restartTimer);
-      restartTimer = setTimeout(playTrack, 250);
-      restartTimer.unref?.();
-    } else if (newState.status === VoiceConnectionStatus.Disconnected) {
+      schedulePlayback();
+    } else if (newState.status === VoiceConnectionStatus.Disconnected ||
+               newState.status === VoiceConnectionStatus.Destroyed) {
       scheduleReconnect(7_000);
     }
   });
@@ -130,21 +175,18 @@ async function connectToVoice() {
 
   const attempt = (async () => {
     const channel = await client.channels.fetch(VOICE_CHANNEL_ID);
-    if (!channel || !channel.isVoiceBased() || !channel.guild) {
+    if (!channel?.isVoiceBased() || !channel.guild) {
       throw new Error(`Configured channel ${VOICE_CHANNEL_ID} is missing or is not a voice channel.`);
     }
-
     if (shuttingDown || manuallyLeft) return;
 
-    // Keep a healthy or in-progress connection. A Disconnected connection
-    // cannot reliably recover by waiting for Ready; replace only that stale
-    // connection (never replace Signalling/Connecting during a repeated /join).
     if (!connection ||
         connection.state.status === VoiceConnectionStatus.Destroyed ||
         connection.state.status === VoiceConnectionStatus.Disconnected) {
       if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
         connection.destroy();
       }
+
       connection = joinVoiceChannel({
         channelId: channel.id,
         guildId: channel.guild.id,
@@ -159,7 +201,7 @@ async function connectToVoice() {
 
     if (activeConnection.state.status !== VoiceConnectionStatus.Ready) {
       try {
-        await entersState(activeConnection, VoiceConnectionStatus.Ready, 45_000);
+        await entersState(activeConnection, VoiceConnectionStatus.Ready, READY_TIMEOUT);
       } catch (error) {
         if (connection === activeConnection &&
             activeConnection.state.status !== VoiceConnectionStatus.Ready) {
@@ -174,7 +216,6 @@ async function connectToVoice() {
 
     activeConnection.subscribe(player);
     console.log(`Voice connection ready in #${channel.name}.`);
-    clearTimeout(restartTimer);
     playTrack();
   })();
 
@@ -193,16 +234,12 @@ player.on(AudioPlayerStatus.Playing, () => {
 player.on(AudioPlayerStatus.Idle, () => {
   if (shuttingDown || manuallyLeft) return;
   console.log("Track ended; looping.");
-  clearTimeout(restartTimer);
-  restartTimer = setTimeout(playTrack, 300);
-  restartTimer.unref?.();
+  schedulePlayback(300);
 });
 
 player.on("error", (error) => {
   console.error("Audio player error:", error.stack || error.message);
-  clearTimeout(restartTimer);
-  restartTimer = setTimeout(playTrack, 3_000);
-  restartTimer.unref?.();
+  schedulePlayback(3_000);
 });
 
 async function registerSlashCommands(guildId) {
@@ -218,11 +255,10 @@ async function registerSlashCommands(guildId) {
       .setDescription("Show voice connection and playback status."),
   ].map((command) => command.toJSON());
 
-  const rest = new REST({ version: "10" }).setToken(process.env.BOT_TOKEN);
-  await rest.put(
-    Routes.applicationGuildCommands(client.user.id, guildId),
-    { body: commands },
-  );
+  const rest = new REST({ version: "10" }).setToken(BOT_TOKEN);
+  await rest.put(Routes.applicationGuildCommands(client.user.id, guildId), {
+    body: commands,
+  });
   console.log("Registered /join, /leave, and /status.");
 }
 
@@ -233,15 +269,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
     await interaction.deferReply({ ephemeral: true });
 
     if (interaction.commandName === "join") {
-      // Idempotent: joining an already-connected bot only ensures playback.
       manuallyLeft = false;
-      clearTimeout(retryTimer);
-      retryTimer = undefined;
-      await connectToVoice();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
 
-      const state = player.state.status;
+      await connectToVoice();
       await interaction.editReply(
-        state === AudioPlayerStatus.Playing
+        player.state.status === AudioPlayerStatus.Playing
           ? "Already in the voice channel; music is playing."
           : "Connected to the voice channel. The music player is starting.",
       );
@@ -250,15 +284,18 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
     if (interaction.commandName === "leave") {
       manuallyLeft = true;
-      clearTimeout(retryTimer);
-      retryTimer = undefined;
-      clearTimeout(restartTimer);
-      restartTimer = undefined;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+      clearPlaybackTimer();
 
+      // Release the in-flight slot so a later /join can start a fresh attempt.
+      // The old attempt checks connection identity before touching new state.
+      connectionAttempt = undefined;
       player.stop(true);
-      if (connection) {
-        const oldConnection = connection;
-        connection = undefined;
+
+      const oldConnection = connection;
+      connection = undefined;
+      if (oldConnection && oldConnection.state.status !== VoiceConnectionStatus.Destroyed) {
         oldConnection.destroy();
       }
 
@@ -267,12 +304,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
 
     if (interaction.commandName === "status") {
-      const voiceState = connection?.state.status ?? "Not connected";
-      const playbackState = player.state.status;
       await interaction.editReply([
-        `**Voice:** ${voiceState}`,
-        `**Playback:** ${playbackState}`,
-        `**Audio file:** music/song.ogg`,
+        `**Voice:** ${connection?.state.status ?? "Not connected"}`,
+        `**Playback:** ${player.state.status}`,
+        "**Audio file:** music/song.ogg",
         `**Target channel:** <#${VOICE_CHANNEL_ID}>`,
         "**Loop:** Enabled",
       ].join("\n"));
@@ -311,7 +346,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     await connectToVoice();
   } catch (error) {
     console.error("Initial voice connection failed:", error.stack || error.message);
-    scheduleReconnect(10_000);
+    scheduleReconnect();
   }
 });
 
@@ -319,18 +354,27 @@ client.on(Events.Error, (error) => {
   console.error("Discord client error:", error.stack || error.message);
 });
 
-client.login(process.env.BOT_TOKEN).catch((error) => {
-  console.error("Discord login failed:", error);
+client.login(BOT_TOKEN).catch((error) => {
+  console.error("Discord login failed:", error.stack || error.message);
   process.exit(1);
 });
 
 function shutdown() {
+  if (shuttingDown) return;
   shuttingDown = true;
   manuallyLeft = true;
-  clearTimeout(retryTimer);
-  clearTimeout(restartTimer);
+
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
+  clearPlaybackTimer();
+  connectionAttempt = undefined;
   player.stop(true);
-  if (connection) connection.destroy();
+
+  const oldConnection = connection;
+  connection = undefined;
+  if (oldConnection && oldConnection.state.status !== VoiceConnectionStatus.Destroyed) {
+    oldConnection.destroy();
+  }
   client.destroy();
 }
 
