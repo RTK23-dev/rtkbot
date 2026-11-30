@@ -118,6 +118,10 @@ player.on("error", (error) => {
 
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
+  readyClient.user.setPresence({
+    activities: [{ name: "Trying to be a human." }],
+    status: "online",
+  });
   try {
     await connectToVoice();
   } catch (error) {
