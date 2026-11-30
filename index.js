@@ -158,6 +158,8 @@ function watchConnection(activeConnection) {
     console.log(`Voice state: ${oldState.status} -> ${newState.status}`);
 
     if (newState.status === VoiceConnectionStatus.Ready) {
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
       schedulePlayback();
     } else if (newState.status === VoiceConnectionStatus.Disconnected ||
                newState.status === VoiceConnectionStatus.Destroyed) {
