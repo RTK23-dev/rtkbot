@@ -136,10 +136,15 @@ async function connectToVoice() {
 
     if (shuttingDown || manuallyLeft) return;
 
-    // Reuse an existing connection, including one that is still connecting.
-    // Replacing a Signalling/Connecting connection was causing /join to kick
-    // the bot back out when the command was run during connection setup.
-    if (!connection || connection.state.status === VoiceConnectionStatus.Destroyed) {
+    // Keep a healthy or in-progress connection. A Disconnected connection
+    // cannot reliably recover by waiting for Ready; replace only that stale
+    // connection (never replace Signalling/Connecting during a repeated /join).
+    if (!connection ||
+        connection.state.status === VoiceConnectionStatus.Destroyed ||
+        connection.state.status === VoiceConnectionStatus.Disconnected) {
+      if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
+        connection.destroy();
+      }
       connection = joinVoiceChannel({
         channelId: channel.id,
         guildId: channel.guild.id,
