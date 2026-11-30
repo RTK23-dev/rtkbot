@@ -26,8 +26,7 @@ Only use audio you have the rights to stream and distribute to your hosting serv
 Set these environment variables in your host's panel:
 
 - `BOT_TOKEN`: Discord bot token (keep secret).
-- `GUILD_ID`: Discord server ID.
-- `VOICE_CHANNEL_ID`: target voice channel ID.
+- The target voice channel is configured in `index.js` as `1460296255094919318`; no server or channel ID environment variables are needed.
 
 Install dependencies with `npm install`, then start with `npm start`. The start script limits the V8 old-generation heap to 128 MB to leave room for native buffers and the operating system. If your host reports out-of-memory errors, remove the `--max-old-space-size=128` flag and use the host's normal Node startup command.
 
