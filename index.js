@@ -1,8 +1,4 @@
-const {
-  Client,
-  GatewayIntentBits,
-  Events,
-} = require("discord.js");
+const { Client, GatewayIntentBits, Events } = require("discord.js");
 const {
   AudioPlayerStatus,
   NoSubscriberBehavior,
@@ -13,10 +9,8 @@ const {
   entersState,
   joinVoiceChannel,
 } = require("@discordjs/voice");
-const { spawn } = require("node:child_process");
-const path = require("node:path");
 const fs = require("node:fs");
-const ffmpegPath = require("ffmpeg-static");
+const path = require("node:path");
 
 const required = ["BOT_TOKEN", "GUILD_ID", "VOICE_CHANNEL_ID"];
 for (const key of required) {
@@ -26,9 +20,10 @@ for (const key of required) {
   }
 }
 
-const TRACK_PATH = path.join(__dirname, "music", "song.mp3");
+// Pre-encoded Ogg Opus avoids spawning FFmpeg or transcoding during playback.
+const TRACK_PATH = path.join(__dirname, "music", "song.ogg");
 if (!fs.existsSync(TRACK_PATH)) {
-  console.error("Audio file not found. Add your licensed audio as music/song.mp3.");
+  console.error("Missing music/song.ogg. See README for the one-time MP3 conversion command.");
   process.exit(1);
 }
 
@@ -38,35 +33,15 @@ const player = createAudioPlayer({
 });
 
 let connection;
-let ffmpeg;
 let reconnecting = false;
-let restartingTrack = false;
-
-function stopFfmpeg() {
-  if (ffmpeg && !ffmpeg.killed) ffmpeg.kill("SIGKILL");
-  ffmpeg = undefined;
-}
+let retryTimer;
+let restartTimer;
 
 function playTrack() {
-  stopFfmpeg();
-  const child = spawn(ffmpegPath, [
-    "-hide_banner", "-loglevel", "error",
-    "-re", "-i", TRACK_PATH,
-    "-vn", "-ac", "2", "-ar", "48000",
-    "-c:a", "libopus", "-b:a", "128k",
-    "-f", "ogg", "pipe:1",
-  ], { stdio: ["ignore", "pipe", "inherit"] });
-
-  ffmpeg = child;
-  child.on("error", (error) => console.error("FFmpeg error:", error));
-  child.on("close", (code) => {
-    if (ffmpeg === child) ffmpeg = undefined;
-    if (code !== 0 && code !== null) console.error(`FFmpeg exited with code ${code}`);
-  });
-
-  const resource = createAudioResource(child.stdout, {
+  if (!connection || connection.state.status !== VoiceConnectionStatus.Ready) return;
+  const input = fs.createReadStream(TRACK_PATH);
+  const resource = createAudioResource(input, {
     inputType: StreamType.OggOpus,
-    metadata: { title: "Continuous music stream" },
   });
   player.play(resource);
 }
@@ -85,63 +60,77 @@ async function connectToVoice() {
     selfDeaf: true,
   });
   connection.subscribe(player);
+
+  connection.on("stateChange", (_oldState, newState) => {
+    if (newState.status === VoiceConnectionStatus.Disconnected) {
+      scheduleReconnect(5_000);
+    }
+  });
+
   await entersState(connection, VoiceConnectionStatus.Ready, 30_000);
   console.log(`Connected to voice channel: ${channel.name}`);
   playTrack();
+}
+
+function scheduleReconnect(delay) {
+  if (reconnecting || retryTimer) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    recoverVoice();
+  }, delay);
+  retryTimer.unref?.();
 }
 
 async function recoverVoice() {
   if (reconnecting) return;
   reconnecting = true;
   try {
-    stopFfmpeg();
-    if (connection) connection.destroy();
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    if (connection) {
+      connection.removeAllListeners();
+      connection.destroy();
+      connection = undefined;
+    }
     await connectToVoice();
   } catch (error) {
-    console.error("Voice reconnect failed:", error);
-    setTimeout(recoverVoice, 10_000);
+    console.error("Voice reconnect failed:", error.message);
+    scheduleReconnect(15_000);
   } finally {
     reconnecting = false;
   }
 }
 
 player.on(AudioPlayerStatus.Idle, () => {
-  if (restartingTrack) return;
-  restartingTrack = true;
-  setTimeout(() => {
-    restartingTrack = false;
-    if (connection?.state.status === VoiceConnectionStatus.Ready) playTrack();
-  }, 500);
+  clearTimeout(restartTimer);
+  restartTimer = setTimeout(playTrack, 300);
+  restartTimer.unref?.();
 });
 
 player.on("error", (error) => {
   console.error("Audio player error:", error.message);
-  setTimeout(() => {
-    if (connection?.state.status === VoiceConnectionStatus.Ready) playTrack();
-  }, 2_000);
+  clearTimeout(restartTimer);
+  restartTimer = setTimeout(playTrack, 2_000);
+  restartTimer.unref?.();
 });
 
-client.on(Events.ClientReady, async (readyClient) => {
+client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
   try {
     await connectToVoice();
   } catch (error) {
-    console.error("Initial voice connection failed:", error);
-    setTimeout(recoverVoice, 10_000);
+    console.error("Initial voice connection failed:", error.message);
+    scheduleReconnect(10_000);
   }
 });
 
 client.on(Events.Error, (error) => console.error("Discord client error:", error));
-
 client.login(process.env.BOT_TOKEN);
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
 function shutdown() {
-  console.log("Shutting down...");
-  stopFfmpeg();
+  clearTimeout(retryTimer);
+  clearTimeout(restartTimer);
+  player.stop(true);
   if (connection) connection.destroy();
   client.destroy();
-  process.exit(0);
 }
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);
