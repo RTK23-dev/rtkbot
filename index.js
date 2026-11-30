@@ -41,6 +41,7 @@ function playTrack() {
     console.log("Playback not started: voice connection is not ready.");
     return;
   }
+  if (player.state.status === AudioPlayerStatus.Playing) return;
 
   const input = fs.createReadStream(TRACK_PATH);
   input.on("error", (error) => console.error("Audio file read error:", error.message));
@@ -106,6 +107,15 @@ async function connectToVoice() {
 
     nextConnection.on("error", (error) => {
       console.error("Voice connection error:", error.message);
+    });
+
+    nextConnection.on("stateChange", (_oldState, newState) => {
+      if (newState.status === VoiceConnectionStatus.Ready &&
+          player.state.status !== AudioPlayerStatus.Playing) {
+        clearTimeout(restartTimer);
+        restartTimer = setTimeout(playTrack, 500);
+        restartTimer.unref?.();
+      }
     });
 
     try {
