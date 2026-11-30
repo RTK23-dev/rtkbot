@@ -1,14 +1,13 @@
 {
   "name": "a-thousand-years-radio",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "A Discord voice bot that continuously loops a locally supplied audio track.",
+  "description": "A low-resource Discord bot that continuously loops a local Ogg Opus track.",
   "main": "index.js",
-  "scripts": { "start": "node index.js" },
+  "scripts": { "start": "node --max-old-space-size=128 index.js" },
   "engines": { "node": ">=22.12.0" },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",
-    "discord.js": "^14.27.0",
-    "ffmpeg-static": "^5.2.0"
+    "discord.js": "^14.27.0"
   }
 }
