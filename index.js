@@ -228,15 +228,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.commandName === "status") {
       const voiceState = connection?.state.status ?? "Not connected";
       const playbackState = player.state.status;
-      await interaction.reply({
-        content: [
-          `**Voice:** ${voiceState}`,
-          `**Playback:** ${playbackState}`,
-          `**Target channel:** <#${VOICE_CHANNEL_ID}>`,
-          `**Auto-loop:** Enabled`,
-        ].join("\n"),
-        ephemeral: true,
-      });
+      await interaction.editReply([
+        `**Voice:** ${voiceState}`,
+        `**Playback:** ${playbackState}`,
+        `**Target channel:** <#${VOICE_CHANNEL_ID}>`,
+        `**Auto-loop:** Enabled`,
+      ].join("\n"));
     }
   } catch (error) {
     console.error(`Command /${interaction.commandName} failed:`, error.stack || error.message);
