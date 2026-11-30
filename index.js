@@ -93,7 +93,11 @@ async function recoverVoice() {
     await connectToVoice();
   } catch (error) {
     console.error("Voice reconnect failed:", error.message);
-    scheduleReconnect(15_000);
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      recoverVoice();
+    }, 15_000);
+    retryTimer.unref?.();
   } finally {
     reconnecting = false;
   }
