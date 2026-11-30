@@ -3,6 +3,7 @@ const {
   Client,
   Events,
   GatewayIntentBits,
+  MessageFlags,
   REST,
   Routes,
   SlashCommandBuilder,
@@ -90,7 +91,9 @@ try {
   console.error("The bot will stay online and join the voice channel, but playback is disabled until music/song.ogg is replaced with a genuine Ogg Opus file.");
 }
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
+});
 const player = createAudioPlayer({
   behaviors: { noSubscriber: NoSubscriberBehavior.Pause },
 });
@@ -270,7 +273,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
   try {
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     if (interaction.commandName === "join") {
       manuallyLeft = false;
@@ -322,7 +325,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.deferred || interaction.replied) {
       await interaction.editReply(reply).catch(() => {});
     } else {
-      await interaction.reply({ content: reply, ephemeral: true }).catch(() => {});
+      await interaction.reply({ content: reply, flags: MessageFlags.Ephemeral }).catch(() => {});
     }
   }
 });
