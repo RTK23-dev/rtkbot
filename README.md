@@ -41,6 +41,7 @@ Install dependencies with `npm install`, then start with `npm start`. The start 
 
 ## Behavior
 
+- Shows the activity status "Trying to be a human."
 - Automatically loops the track when it reaches the end.
 - Attempts to reconnect after voice disconnects.
 - Uses a normal Discord bot account, not a user-account self-bot.
