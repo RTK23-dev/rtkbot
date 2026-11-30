@@ -30,12 +30,22 @@ Set these environment variables in your host's panel:
 
 Install dependencies with `npm install`, then start with `npm start`. The start script limits the V8 old-generation heap to 128 MB to leave room for native buffers and the operating system. If your host reports out-of-memory errors, remove the `--max-old-space-size=128` flag and use the host's normal Node startup command.
 
+## Slash commands
+
+The bot registers three lightweight server slash commands automatically at startup. They use Discord's existing Guilds intent and add no extra runtime package:
+
+- `/join` — join the configured voice channel and start playback.
+- `/leave` — stop playback and leave; automatic reconnect stays paused until `/join` or a bot restart.
+- `/status` — show voice connection and player state.
+
+When inviting or reinstalling the bot, include both the `bot` and `applications.commands` OAuth scopes. The bot needs View Channel, Connect, and Speak permissions in the configured voice channel.
+
 ## Hosting notes
 
 - Use Node.js 22.12+.
 - Set startup command to `npm start`.
 - Do not run multiple copies of the bot.
-- Avoid adding dashboard libraries, web servers, or extra Discord intents.
+- Avoid adding dashboard libraries, web servers, extra Discord intents, or unnecessary dependencies.
 - A 256 MB plan is tight; actual memory use also includes Node.js, Discord voice networking, native buffers, and the host's own overhead. This setup reduces usage but cannot guarantee it will fit every provider's limits.
 
 ## Behavior
