@@ -195,15 +195,16 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
   try {
+    await interaction.deferReply({ ephemeral: true });
+
     if (interaction.commandName === "join") {
       manuallyLeft = false;
       clearTimeout(retryTimer);
       retryTimer = undefined;
       await connectToVoice();
-      await interaction.reply({
-        content: "Joined the configured voice channel. Playback is starting or already running.",
-        ephemeral: true,
-      });
+      await interaction.editReply(
+        "Joined the configured voice channel. Playback is starting or already running.",
+      );
       return;
     }
 
@@ -218,10 +219,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
         connection.destroy();
         connection = undefined;
       }
-      await interaction.reply({
-        content: "Left the voice channel and stopped playback. Use /join to reconnect.",
-        ephemeral: true,
-      });
+      await interaction.editReply(
+        "Left the voice channel and stopped playback. Use /join to reconnect.",
+      );
       return;
     }
 
@@ -234,20 +234,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
           `**Playback:** ${playbackState}`,
           `**Target channel:** <#${VOICE_CHANNEL_ID}>`,
           `**Auto-loop:** Enabled`,
-        ].join("\\n"),
+        ].join("\n"),
         ephemeral: true,
       });
     }
   } catch (error) {
     console.error(`Command /${interaction.commandName} failed:`, error.stack || error.message);
-    const reply = {
-      content: `Command failed: ${error.message}`,
-      ephemeral: true,
-    };
-    if (interaction.replied || interaction.deferred) {
-      await interaction.followUp(reply).catch(() => {});
+    const reply = `Command failed: ${error.message}`;
+    if (interaction.deferred || interaction.replied) {
+      await interaction.editReply(reply).catch(() => {});
     } else {
-      await interaction.reply(reply).catch(() => {});
+      await interaction.reply({ content: reply, ephemeral: true }).catch(() => {});
     }
   }
 });
