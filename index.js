@@ -1,6 +1,7 @@
 const {
   ActivityType,
   Client,
+  EmbedBuilder,
   Events,
   GatewayIntentBits,
   MessageFlags,
@@ -29,6 +30,7 @@ const MUSIC_DIR = path.join(__dirname, "music");
 const RECONNECT_DELAY = 10_000;
 const READY_TIMEOUT = 45_000;
 const AUDIO_HIGH_WATER_MARK = 64 * 1024;
+const EMBED_COLOR = 0x5865F2;
 
 if (!BOT_TOKEN) {
   console.error("Missing required environment variable: BOT_TOKEN");
@@ -168,7 +170,8 @@ function playNextTrack() {
   if (shuttingDown || manuallyLeft || playlist.length === 0) return;
   if (!connection || connection.state.status !== VoiceConnectionStatus.Ready) return;
   if (player.state.status === AudioPlayerStatus.Playing ||
-      player.state.status === AudioPlayerStatus.Buffering) return;
+      player.state.status === AudioPlayerStatus.Buffering ||
+      player.state.status === AudioPlayerStatus.Paused) return;
 
   // Advance in stable filename order, wrapping to the first track after the last.
   currentTrackIndex = (currentTrackIndex + 1) % playlist.length;
@@ -305,6 +308,21 @@ player.on("error", (error) => {
   if (!shuttingDown && !manuallyLeft) schedulePlayback(1_000);
 });
 
+function displayTrackName(filename) {
+  return path.basename(filename, path.extname(filename))
+    .replace(/^\s*\d+\s*[-_. )]+\s*/, "")
+    .trim();
+}
+
+function createEmbed(title, description, color = EMBED_COLOR) {
+  return new EmbedBuilder()
+    .setColor(color)
+    .setTitle(title)
+    .setDescription(description)
+    .setFooter({ text: "RTK Radio • Lightweight music bot" })
+    .setTimestamp();
+}
+
 async function registerSlashCommands(guildId) {
   const commands = [
     new SlashCommandBuilder()
@@ -317,17 +335,27 @@ async function registerSlashCommands(guildId) {
       .setName("status")
       .setDescription("Show voice connection, playlist, and resource status."),
     new SlashCommandBuilder()
+      .setName("help")
+      .setDescription("Show available music bot commands."),
+    new SlashCommandBuilder()
       .setName("nowplaying")
       .setDescription("Show the currently playing track."),
-    new SlashCommandBuilder()
-      .setName("playlist")
-      .setDescription("Show the playlist and current position."),
     new SlashCommandBuilder()
       .setName("reload")
       .setDescription("Rescan music/ without restarting the bot."),
     new SlashCommandBuilder()
       .setName("skip")
       .setDescription("Skip the current track."),
+    new SlashCommandBuilder()
+      .setName("pause")
+      .setDescription("Pause the current track."),
+    new SlashCommandBuilder()
+      .setName("resume")
+      .setDescription("Resume paused playback."),
+    new SlashCommandBuilder()
+      .setName("playlist")
+      .setDescription("Show the playlist and current position.")
+      .addIntegerOption((option) => option.setName("page").setDescription("Playlist page number.").setMinValue(1).setRequired(false)),
     new SlashCommandBuilder()
       .setName("eval")
       .setDescription("Evaluate JavaScript (bot owner only).")
@@ -376,13 +404,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
       reconnectTimer = undefined;
 
       await connectToVoice();
-      await interaction.editReply(
-        player.state.status === AudioPlayerStatus.Playing
-          ? `Connected; playing music/${currentTrackName}.`
+      const message = player.state.status === AudioPlayerStatus.Paused
+        ? "Connected successfully, but playback is paused. Use `/resume` to continue."
+        : player.state.status === AudioPlayerStatus.Playing
+          ? `Already connected. Now playing **${displayTrackName(currentTrackName)}**.`
           : playlist.length
-            ? "Connected to the voice channel. The playlist is starting."
-            : "Connected, but no valid Ogg Opus files were found in music/.",
-      );
+            ? "Connected successfully. The playlist is starting."
+            : "Connected, but no valid OGG/Opus tracks were found in music/.";
+      await interaction.editReply({ embeds: [createEmbed("Connected to voice", message)] });
       return;
     }
 
@@ -401,36 +430,54 @@ client.on(Events.InteractionCreate, async (interaction) => {
         oldConnection.destroy();
       }
 
-      await interaction.editReply("Stopped playback and left the voice channel. Use /join to reconnect.");
+      await interaction.editReply({ embeds: [createEmbed("Disconnected", "Playback stopped and the bot left the voice channel. Use `/join` to reconnect.")] });
+      return;
+    }
+
+    if (interaction.commandName === "help") {
+      const embed = createEmbed("RTK Radio · Commands", "Owner-only controls for the 24/7 music player.")
+        .addFields(
+          { name: "Playback", value: "`/join` · Connect and start playback\n`/leave` · Stop and disconnect\n`/pause` · Pause the current track\n`/resume` · Resume playback\n`/skip` · Skip to the next track", inline: false },
+          { name: "Playlist", value: "`/nowplaying` · Show the current track\n`/playlist page:<number>` · Browse tracks\n`/reload` · Rescan the music folder", inline: false },
+          { name: "Diagnostics", value: "`/status` · Show connection and memory stats\n`/help` · Show this help message", inline: false },
+        );
+      await interaction.editReply({ embeds: [embed] });
       return;
     }
 
     if (interaction.commandName === "nowplaying") {
-      if (!currentTrackName || player.state.status !== AudioPlayerStatus.Playing) {
-        await interaction.editReply("Nothing is currently playing.");
+      if (!currentTrackName || ![AudioPlayerStatus.Playing, AudioPlayerStatus.Paused].includes(player.state.status)) {
+        await interaction.editReply({ embeds: [createEmbed("Nothing playing", "The player is currently idle.")] });
       } else {
-        await interaction.editReply(
-          "**Now playing:** music/" + currentTrackName +
-          "\n**Position:** " + (currentTrackIndex + 1) + "/" + playlist.length
-        );
+        const embed = createEmbed("♫ Now Playing", `**${displayTrackName(currentTrackName)}**`)
+          .addFields(
+            { name: "Track", value: `${currentTrackIndex + 1} / ${playlist.length}`, inline: true },
+            { name: "Playback", value: player.state.status === AudioPlayerStatus.Paused ? "Paused" : "Playing", inline: true },
+            { name: "Format", value: "OGG • Opus", inline: true },
+          );
+        await interaction.editReply({ embeds: [embed] });
       }
       return;
     }
 
     if (interaction.commandName === "playlist") {
       if (playlist.length === 0) {
-        await interaction.editReply("The playlist is empty. Add valid Ogg Opus files to music/ and use /reload.");
+        await interaction.editReply({ embeds: [createEmbed("Playlist is empty", "Add valid OGG/Opus files to `music/`, then use `/reload`.")] });
         return;
       }
-      const visibleTracks = playlist.slice(0, 15).map((track, index) =>
-        (index === currentTrackIndex ? "▶ " : (index + 1) + ". ") + track.name.slice(0, 90)
-      );
-      const omitted = playlist.length > visibleTracks.length
-        ? "\n…and " + (playlist.length - visibleTracks.length) + " more track(s)."
-        : "";
-      await interaction.editReply(
-        "**Playlist (" + playlist.length + " tracks)**\n" + visibleTracks.join("\n") + omitted
-      );
+      const pageSize = 10;
+      const pageCount = Math.max(1, Math.ceil(playlist.length / pageSize));
+      const requestedPage = interaction.options.getInteger("page") ?? 1;
+      const page = Math.min(requestedPage, pageCount);
+      const start = (page - 1) * pageSize;
+      const lines = playlist.slice(start, start + pageSize).map((track, offset) => {
+        const index = start + offset;
+        const name = displayTrackName(track.name);
+        return index === currentTrackIndex ? `▶ **${index + 1}. ${name}**` : `${index + 1}. ${name}`;
+      });
+      const embed = createEmbed(`♫ Playlist · ${playlist.length} tracks`, lines.join("\n"))
+        .addFields({ name: "Page", value: `${page} / ${pageCount}`, inline: true });
+      await interaction.editReply({ embeds: [embed] });
       return;
     }
 
@@ -441,56 +488,75 @@ client.on(Events.InteractionCreate, async (interaction) => {
         ? playlist.findIndex((track) => track.name === previousTrack)
         : -1;
       currentTrackIndex = preservedIndex;
-      await interaction.editReply(
-        "Playlist rescanned: **" + playlist.length + " valid** track(s), **" +
-        invalidTrackCount + " rejected**. " +
-        (previousTrack && preservedIndex >= 0
-          ? "Current track position preserved (" + (preservedIndex + 1) + "/" + playlist.length + ")."
-          : "The current stream will finish; the refreshed playlist will be used next.")
-      );
+      const nextStep = previousTrack && preservedIndex >= 0
+        ? `Current track position preserved (${preservedIndex + 1}/${playlist.length}).`
+        : "The current stream will finish; the refreshed playlist will be used next.";
+      await interaction.editReply({
+        embeds: [createEmbed("Playlist refreshed", `**${playlist.length} valid** · **${invalidTrackCount} rejected**\n${nextStep}`)],
+      });
       if (playlist.length > 0 && player.state.status === AudioPlayerStatus.Idle) schedulePlayback(0);
       return;
     }
 
     if (interaction.commandName === "skip") {
       if (playlist.length === 0) {
-        await interaction.editReply("The playlist is empty.");
+        await interaction.editReply({ embeds: [createEmbed("Playlist is empty", "There are no valid OGG/Opus tracks to skip to.", 0xFEE75C)] });
         return;
       }
       const wasActive = player.state.status === AudioPlayerStatus.Playing ||
-        player.state.status === AudioPlayerStatus.Buffering;
+        player.state.status === AudioPlayerStatus.Buffering ||
+        player.state.status === AudioPlayerStatus.Paused;
       if (wasActive) {
         player.stop(true);
       } else {
         schedulePlayback(0);
       }
-      await interaction.editReply(wasActive ? "Skipped. Starting the next track." : "Playback was idle; starting the next track.");
+      await interaction.editReply({ embeds: [createEmbed("Track skipped", wasActive ? "Moving to the next track." : "Playback was idle; starting the next track.")] });
+      return;
+    }
+
+    if (interaction.commandName === "pause") {
+      if (player.state.status !== AudioPlayerStatus.Playing) {
+        await interaction.editReply({ embeds: [createEmbed("Cannot pause", "There is no actively playing track.")] });
+        return;
+      }
+      player.pause(true);
+      await interaction.editReply({ embeds: [createEmbed("Playback paused", currentTrackName ? displayTrackName(currentTrackName) : "Current track paused.")] });
+      return;
+    }
+
+    if (interaction.commandName === "resume") {
+      if (player.state.status !== AudioPlayerStatus.Paused) {
+        await interaction.editReply({ embeds: [createEmbed("Nothing to resume", "Playback is not paused.")] });
+        return;
+      }
+      player.unpause();
+      await interaction.editReply({ embeds: [createEmbed("Playback resumed", currentTrackName ? displayTrackName(currentTrackName) : "Current track resumed.")] });
       return;
     }
 
     if (interaction.commandName === "status") {
       const voiceStatus = connection?.state.status ?? "Not connected";
       const playbackStatus = player.state.status;
-      const trackStatus = currentTrackName ? "music/" + currentTrackName : "None";
       const memory = process.memoryUsage();
       const mb = (bytes) => (bytes / 1024 / 1024).toFixed(1) + " MB";
       const uptimeSeconds = Math.floor(process.uptime());
       const uptime = Math.floor(uptimeSeconds / 86400) + "d " +
         Math.floor((uptimeSeconds % 86400) / 3600) + "h " +
         Math.floor((uptimeSeconds % 3600) / 60) + "m";
-      await interaction.editReply([
-        "**Voice:** " + voiceStatus,
-        "**Playback:** " + playbackStatus,
-        "**Current track:** " + trackStatus,
-        "**Playlist:** " + playlist.length + " valid / " + invalidTrackCount + " rejected",
-        "**Position:** " + (currentTrackIndex >= 0 ? (currentTrackIndex + 1) + "/" + playlist.length : "Not started"),
-        "**Target channel:** <#" + VOICE_CHANNEL_ID + ">",
-        "**Order:** Sequential, filename order",
-        "**Repeat:** Entire playlist",
-        "**Memory (RSS):** " + mb(memory.rss),
-        "**Heap:** " + mb(memory.heapUsed) + " used / " + mb(memory.heapTotal) + " allocated",
-        "**Uptime:** " + uptime
-      ].join("\n"));
+      const embed = createEmbed("Bot Status", "Live playback and process health.", voiceStatus === VoiceConnectionStatus.Ready ? 0x57F287 : 0xFEE75C)
+        .addFields(
+          { name: "Voice", value: String(voiceStatus), inline: true },
+          { name: "Playback", value: String(playbackStatus), inline: true },
+          { name: "Current track", value: currentTrackName ? displayTrackName(currentTrackName) : "None", inline: true },
+          { name: "Playlist", value: `${playlist.length} valid · ${invalidTrackCount} rejected`, inline: true },
+          { name: "Position", value: currentTrackIndex >= 0 ? `${currentTrackIndex + 1}/${playlist.length}` : "Not started", inline: true },
+          { name: "Voice channel", value: `<#${VOICE_CHANNEL_ID}>`, inline: true },
+          { name: "Memory (RSS)", value: mb(memory.rss), inline: true },
+          { name: "V8 heap", value: `${mb(memory.heapUsed)} / ${mb(memory.heapTotal)}`, inline: true },
+          { name: "Uptime", value: uptime, inline: true },
+        );
+      await interaction.editReply({ embeds: [embed] });
     }
   } catch (error) {
     console.error(`Command /${interaction.commandName} failed:`, error.stack || error.message);
