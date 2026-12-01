@@ -337,9 +337,6 @@ async function registerSlashCommands(guildId) {
       .setName("nowplaying")
       .setDescription("Show the currently playing track."),
     new SlashCommandBuilder()
-      .setName("playlist")
-      .setDescription("Show the playlist and current position."),
-    new SlashCommandBuilder()
       .setName("reload")
       .setDescription("Rescan music/ without restarting the bot."),
     new SlashCommandBuilder()
@@ -432,13 +429,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
 
     if (interaction.commandName === "nowplaying") {
-      if (!currentTrackName || player.state.status !== AudioPlayerStatus.Playing) {
+      if (!currentTrackName || ![AudioPlayerStatus.Playing, AudioPlayerStatus.Paused].includes(player.state.status)) {
         await interaction.editReply({ embeds: [createEmbed("Nothing playing", "The player is currently idle.")] });
       } else {
         const embed = createEmbed("♫ Now Playing", `**${displayTrackName(currentTrackName)}**`)
           .addFields(
             { name: "Track", value: `${currentTrackIndex + 1} / ${playlist.length}`, inline: true },
-            { name: "Playback", value: "Playing", inline: true },
+            { name: "Playback", value: player.state.status === AudioPlayerStatus.Paused ? "Paused" : "Playing", inline: true },
             { name: "Format", value: "OGG • Opus", inline: true },
           );
         await interaction.editReply({ embeds: [embed] });
@@ -523,7 +520,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.commandName === "status") {
       const voiceStatus = connection?.state.status ?? "Not connected";
       const playbackStatus = player.state.status;
-      const trackStatus = currentTrackName ? "music/" + currentTrackName : "None";
       const memory = process.memoryUsage();
       const mb = (bytes) => (bytes / 1024 / 1024).toFixed(1) + " MB";
       const uptimeSeconds = Math.floor(process.uptime());
