@@ -4,6 +4,7 @@ const {
   Events,
   GatewayIntentBits,
   MessageFlags,
+  PermissionFlagsBits,
   REST,
   Routes,
   SlashCommandBuilder,
@@ -86,7 +87,10 @@ function validateTrack(trackPath) {
   }
 }
 
+let invalidTrackCount = 0;
+
 function discoverTracks() {
+  invalidTrackCount = 0;
   let entries;
   try {
     entries = fs.readdirSync(MUSIC_DIR, { withFileTypes: true });
@@ -111,6 +115,7 @@ function discoverTracks() {
       tracks.push({ name, path: filePath, size });
       console.log(`Validated music/${name} (${Math.round(size / 1024)} KB).`);
     } catch (error) {
+      invalidTrackCount += 1;
       console.error(`Skipping music/${name}:`, error.message);
     }
   }
@@ -123,7 +128,7 @@ function discoverTracks() {
   return tracks;
 }
 
-const playlist = discoverTracks();
+let playlist = discoverTracks();
 let currentTrackIndex = -1;
 let currentTrackName = null;
 
@@ -284,6 +289,7 @@ player.on(AudioPlayerStatus.Playing, () => {
 });
 
 player.on(AudioPlayerStatus.Idle, () => {
+  currentTrackName = null;
   if (shuttingDown || manuallyLeft) return;
   console.log("Track finished; advancing to the next playlist item.");
   schedulePlayback(300);
@@ -304,14 +310,28 @@ async function registerSlashCommands(guildId) {
       .setDescription("Stop playback and leave the voice channel."),
     new SlashCommandBuilder()
       .setName("status")
-      .setDescription("Show voice connection and playlist status."),
+      .setDescription("Show voice connection, playlist, and resource status."),
+    new SlashCommandBuilder()
+      .setName("nowplaying")
+      .setDescription("Show the currently playing track."),
+    new SlashCommandBuilder()
+      .setName("playlist")
+      .setDescription("Show the playlist and current position."),
+    new SlashCommandBuilder()
+      .setName("reload")
+      .setDescription("Rescan music/ without restarting the bot.")
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+    new SlashCommandBuilder()
+      .setName("skip")
+      .setDescription("Skip the current track.")
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   ].map((command) => command.toJSON());
 
   const rest = new REST({ version: "10" }).setToken(BOT_TOKEN);
   await rest.put(Routes.applicationGuildCommands(client.user.id, guildId), {
     body: commands,
   });
-  console.log("Registered /join, /leave, and /status.");
+  console.log("Registered /join, /leave, /status, /nowplaying, /playlist, /reload, and /skip.");
 }
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -319,6 +339,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
   try {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    if (["reload", "skip"].includes(interaction.commandName) &&
+        !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+      await interaction.editReply("You need the Manage Server permission to use this command.");
+      return;
+    }
 
     if (interaction.commandName === "join") {
       manuallyLeft = false;
@@ -355,18 +381,91 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
+    if (interaction.commandName === "nowplaying") {
+      if (!currentTrackName || player.state.status !== AudioPlayerStatus.Playing) {
+        await interaction.editReply("Nothing is currently playing.");
+      } else {
+        await interaction.editReply(
+          "**Now playing:** music/" + currentTrackName +
+          "\n**Position:** " + (currentTrackIndex + 1) + "/" + playlist.length
+        );
+      }
+      return;
+    }
+
+    if (interaction.commandName === "playlist") {
+      if (playlist.length === 0) {
+        await interaction.editReply("The playlist is empty. Add valid Ogg Opus files to music/ and use /reload.");
+        return;
+      }
+      const visibleTracks = playlist.slice(0, 20).map((track, index) =>
+        (index === currentTrackIndex ? "▶ " : (index + 1) + ". ") + track.name
+      );
+      const omitted = playlist.length > visibleTracks.length
+        ? "\n…and " + (playlist.length - visibleTracks.length) + " more track(s)."
+        : "";
+      await interaction.editReply(
+        "**Playlist (" + playlist.length + " tracks)**\n" + visibleTracks.join("\n") + omitted
+      );
+      return;
+    }
+
+    if (interaction.commandName === "reload") {
+      const previousTrack = currentTrackName;
+      playlist = discoverTracks();
+      const preservedIndex = previousTrack
+        ? playlist.findIndex((track) => track.name === previousTrack)
+        : -1;
+      currentTrackIndex = preservedIndex;
+      await interaction.editReply(
+        "Playlist rescanned: **" + playlist.length + " valid** track(s), **" +
+        invalidTrackCount + " rejected**. " +
+        (previousTrack && preservedIndex >= 0
+          ? "Current track position preserved (" + (preservedIndex + 1) + "/" + playlist.length + ")."
+          : "The current stream will finish; the refreshed playlist will be used next.")
+      );
+      if (playlist.length > 0 && player.state.status === AudioPlayerStatus.Idle) schedulePlayback(0);
+      return;
+    }
+
+    if (interaction.commandName === "skip") {
+      if (playlist.length === 0) {
+        await interaction.editReply("The playlist is empty.");
+        return;
+      }
+      const wasActive = player.state.status === AudioPlayerStatus.Playing ||
+        player.state.status === AudioPlayerStatus.Buffering;
+      if (wasActive) {
+        player.stop(true);
+      } else {
+        schedulePlayback(0);
+      }
+      await interaction.editReply(wasActive ? "Skipped. Starting the next track." : "Playback was idle; starting the next track.");
+      return;
+    }
+
     if (interaction.commandName === "status") {
       const voiceStatus = connection?.state.status ?? "Not connected";
       const playbackStatus = player.state.status;
-      const trackStatus = currentTrackName ? `music/${currentTrackName}` : "None";
+      const trackStatus = currentTrackName ? "music/" + currentTrackName : "None";
+      const memory = process.memoryUsage();
+      const mb = (bytes) => (bytes / 1024 / 1024).toFixed(1) + " MB";
+      const uptimeSeconds = Math.floor(process.uptime());
+      const uptime = Math.floor(uptimeSeconds / 86400) + "d " +
+        Math.floor((uptimeSeconds % 86400) / 3600) + "h " +
+        Math.floor((uptimeSeconds % 3600) / 60) + "m";
       await interaction.editReply([
-        `**Voice:** ${voiceStatus}`,
-        `**Playback:** ${playbackStatus}`,
-        `**Current track:** ${trackStatus}`,
-        `**Playlist:** ${playlist.length} valid Ogg Opus track(s)`,
-        `**Target channel:** <#${VOICE_CHANNEL_ID}>`,
+        "**Voice:** " + voiceStatus,
+        "**Playback:** " + playbackStatus,
+        "**Current track:** " + trackStatus,
+        "**Playlist:** " + playlist.length + " valid / " + invalidTrackCount + " rejected",
+        "**Position:** " + (currentTrackIndex >= 0 ? (currentTrackIndex + 1) + "/" + playlist.length : "Not started"),
+        "**Target channel:** <#" + VOICE_CHANNEL_ID + ">",
         "**Order:** Sequential, filename order",
         "**Repeat:** Entire playlist",
+        "**Memory (RSS):** " + mb(memory.rss),
+        "**Heap:** " + mb(memory.heapUsed) + " used / " + mb(memory.heapTotal) + " allocated",
+        "**Uptime:** " + uptime
       ].join("\n"));
     }
   } catch (error) {
