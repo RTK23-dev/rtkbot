@@ -194,18 +194,18 @@ function playNextTrack() {
   }
 }
 
-function scheduleReconnect(delay = RECONNECT_DELAY) {
+function scheduleReconnect() {
   if (shuttingDown || manuallyLeft || reconnectTimer) return;
 
+  const delay = Math.min(RECONNECT_DELAY * (2 ** reconnectAttempts), 60_000);
+  reconnectAttempts = Math.min(reconnectAttempts + 1, 6);
   console.log(`Voice reconnect scheduled in ${Math.round(delay / 1000)} seconds.`);
   reconnectTimer = setTimeout(() => {
     reconnectTimer = undefined;
     connectToVoice().catch((error) => {
       if (shuttingDown || manuallyLeft) return;
       console.error("Voice reconnect failed:", error.stack || error.message);
-      const delay = Math.min(RECONNECT_DELAY * (2 ** reconnectAttempts), 60_000);
-      reconnectAttempts = Math.min(reconnectAttempts + 1, 6);
-      scheduleReconnect(delay);
+      scheduleReconnect();
     });
   }, delay);
   reconnectTimer.unref?.();
@@ -222,7 +222,7 @@ function watchConnection(activeConnection) {
       schedulePlayback();
     } else if (newState.status === VoiceConnectionStatus.Disconnected ||
                newState.status === VoiceConnectionStatus.Destroyed) {
-      scheduleReconnect(7_000);
+      scheduleReconnect();
     }
   });
 
@@ -354,6 +354,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
     if (interaction.commandName === "join") {
       manuallyLeft = false;
+      reconnectAttempts = 0;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
 
