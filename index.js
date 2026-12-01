@@ -23,38 +23,40 @@ const path = require("node:path");
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const VOICE_CHANNEL_ID = "1460296255094919318";
-const TRACK_PATH = path.join(__dirname, "music", "song.ogg");
+const MUSIC_DIR = path.join(__dirname, "music");
 const RECONNECT_DELAY = 10_000;
 const READY_TIMEOUT = 45_000;
+const AUDIO_HIGH_WATER_MARK = 64 * 1024;
 
 if (!BOT_TOKEN) {
   console.error("Missing required environment variable: BOT_TOKEN");
   process.exit(1);
 }
 
-function validateTrack() {
+// Validate the Ogg container and Opus identification packet without loading
+// the complete audio file into memory.
+function validateTrack(trackPath) {
   let fd;
 
   try {
-    const stat = fs.statSync(TRACK_PATH);
+    const stat = fs.statSync(trackPath);
     if (!stat.isFile() || stat.size < 128) {
-      throw new Error("music/song.ogg is empty or is not a valid audio file.");
+      throw new Error("file is empty or too small to be a valid audio file.");
     }
 
-    fd = fs.openSync(TRACK_PATH, "r");
+    fd = fs.openSync(trackPath, "r");
     const header = Buffer.alloc(Math.min(stat.size, 64 * 1024));
     const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
     const data = header.subarray(0, bytesRead);
 
-    // The first Ogg page must contain the complete Opus identification packet.
     if (data.toString("ascii", 0, 4) !== "OggS" || data[4] !== 0) {
-      throw new Error("music/song.ogg must be an Ogg Opus file.");
+      throw new Error("file is not an Ogg Opus stream.");
     }
 
     const segmentCount = data[26];
     const payloadOffset = 27 + segmentCount;
     if (data.length < payloadOffset) {
-      throw new Error("music/song.ogg has an incomplete Ogg page header.");
+      throw new Error("Ogg page header is incomplete.");
     }
 
     let packetLength = 0;
@@ -70,11 +72,13 @@ function validateTrack() {
 
     if (!packetComplete || packetLength < 19 ||
         data.toString("ascii", payloadOffset, payloadOffset + 8) !== "OpusHead") {
-      throw new Error("music/song.ogg must contain an Ogg Opus OpusHead packet (not MP3/Vorbis renamed to .ogg).");
+      throw new Error("file does not contain a valid Ogg Opus OpusHead packet.");
     }
+
+    return stat.size;
   } catch (error) {
     if (error.code === "ENOENT") {
-      throw new Error("Missing music/song.ogg. Add the audio file to the deployed music folder.");
+      throw new Error("file does not exist.");
     }
     throw error;
   } finally {
@@ -82,14 +86,46 @@ function validateTrack() {
   }
 }
 
-let trackValid = true;
-try {
-  validateTrack();
-} catch (error) {
-  trackValid = false;
-  console.error("Audio validation failed:", error.message);
-  console.error("The bot will stay online and join the voice channel, but playback is disabled until music/song.ogg is replaced with a genuine Ogg Opus file.");
+function discoverTracks() {
+  let entries;
+  try {
+    entries = fs.readdirSync(MUSIC_DIR, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      console.error("Missing music folder. Create music/ and add Ogg Opus files.");
+      return [];
+    }
+    throw error;
+  }
+
+  const tracks = [];
+  const candidates = entries
+    .filter((entry) => entry.isFile() && path.extname(entry.name).toLowerCase() === ".ogg")
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+
+  for (const name of candidates) {
+    const filePath = path.join(MUSIC_DIR, name);
+    try {
+      const size = validateTrack(filePath);
+      tracks.push({ name, path: filePath, size });
+      console.log(`Validated music/${name} (${Math.round(size / 1024)} KB).`);
+    } catch (error) {
+      console.error(`Skipping music/${name}:`, error.message);
+    }
+  }
+
+  if (tracks.length === 0) {
+    console.error("No valid Ogg Opus tracks found in music/. Playback is disabled until valid .ogg files are added.");
+  } else {
+    console.log(`Loaded ${tracks.length} valid track(s) from music/ in filename order.`);
+  }
+  return tracks;
 }
+
+const playlist = discoverTracks();
+let currentTrackIndex = -1;
+let currentTrackName = null;
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
@@ -112,34 +148,43 @@ function clearPlaybackTimer() {
 
 function schedulePlayback(delay = 250) {
   clearPlaybackTimer();
-  if (shuttingDown || manuallyLeft) return;
+  if (shuttingDown || manuallyLeft || playlist.length === 0) return;
 
   playbackTimer = setTimeout(() => {
     playbackTimer = undefined;
-    playTrack();
+    playNextTrack();
   }, delay);
   playbackTimer.unref?.();
 }
 
-function playTrack() {
-  if (shuttingDown || manuallyLeft || !trackValid) return;
+function playNextTrack() {
+  if (shuttingDown || manuallyLeft || playlist.length === 0) return;
   if (!connection || connection.state.status !== VoiceConnectionStatus.Ready) return;
   if (player.state.status === AudioPlayerStatus.Playing ||
       player.state.status === AudioPlayerStatus.Buffering) return;
 
-  const input = fs.createReadStream(TRACK_PATH, { highWaterMark: 64 * 1024 });
+  // Advance in stable filename order, wrapping to the first track after the last.
+  currentTrackIndex = (currentTrackIndex + 1) % playlist.length;
+  const track = playlist[currentTrackIndex];
+  const input = fs.createReadStream(track.path, { highWaterMark: AUDIO_HIGH_WATER_MARK });
+
   input.once("error", (error) => {
-    console.error("Audio file read error:", error.message);
+    console.error(`Audio read error for music/${track.name}:`, error.message);
+    if (!shuttingDown && !manuallyLeft) {
+      player.stop(true);
+      schedulePlayback(1_000);
+    }
   });
 
   try {
     const resource = createAudioResource(input, { inputType: StreamType.OggOpus });
     player.play(resource);
-    console.log("Submitted music/song.ogg to the audio player.");
+    currentTrackName = track.name;
+    console.log(`Playing music/${track.name} (${currentTrackIndex + 1}/${playlist.length}).`);
   } catch (error) {
     input.destroy();
-    console.error("Could not create audio resource:", error.stack || error.message);
-    schedulePlayback(3_000);
+    console.error(`Could not create audio resource for music/${track.name}:`, error.stack || error.message);
+    schedulePlayback(1_000);
   }
 }
 
@@ -223,7 +268,7 @@ async function connectToVoice() {
 
     activeConnection.subscribe(player);
     console.log(`Voice connection ready in #${channel.name}.`);
-    playTrack();
+    schedulePlayback();
   })();
 
   connectionAttempt = attempt;
@@ -235,31 +280,31 @@ async function connectToVoice() {
 }
 
 player.on(AudioPlayerStatus.Playing, () => {
-  console.log("Audio player: Playing.");
+  console.log(`Audio player: Playing ${currentTrackName ? `music/${currentTrackName}` : "track"}.`);
 });
 
 player.on(AudioPlayerStatus.Idle, () => {
   if (shuttingDown || manuallyLeft) return;
-  console.log("Track ended; looping.");
+  console.log("Track finished; advancing to the next playlist item.");
   schedulePlayback(300);
 });
 
 player.on("error", (error) => {
   console.error("Audio player error:", error.stack || error.message);
-  schedulePlayback(3_000);
+  if (!shuttingDown && !manuallyLeft) schedulePlayback(1_000);
 });
 
 async function registerSlashCommands(guildId) {
   const commands = [
     new SlashCommandBuilder()
       .setName("join")
-      .setDescription("Join the configured voice channel and play the music loop."),
+      .setDescription("Join the configured voice channel and start the playlist."),
     new SlashCommandBuilder()
       .setName("leave")
       .setDescription("Stop playback and leave the voice channel."),
     new SlashCommandBuilder()
       .setName("status")
-      .setDescription("Show voice connection and playback status."),
+      .setDescription("Show voice connection and playlist status."),
   ].map((command) => command.toJSON());
 
   const rest = new REST({ version: "10" }).setToken(BOT_TOKEN);
@@ -283,8 +328,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await connectToVoice();
       await interaction.editReply(
         player.state.status === AudioPlayerStatus.Playing
-          ? "Already in the voice channel; music is playing."
-          : "Connected to the voice channel. The music player is starting.",
+          ? `Connected; playing music/${currentTrackName}.`
+          : playlist.length
+            ? "Connected to the voice channel. The playlist is starting."
+            : "Connected, but no valid Ogg Opus files were found in music/.",
       );
       return;
     }
@@ -295,8 +342,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
       reconnectTimer = undefined;
       clearPlaybackTimer();
 
-      // Release the in-flight slot so a later /join can start a fresh attempt.
-      // The old attempt checks connection identity before touching new state.
       connectionAttempt = undefined;
       player.stop(true);
 
@@ -311,12 +356,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
 
     if (interaction.commandName === "status") {
+      const voiceStatus = connection?.state.status ?? "Not connected";
+      const playbackStatus = player.state.status;
+      const trackStatus = currentTrackName ? `music/${currentTrackName}` : "None";
       await interaction.editReply([
-        `**Voice:** ${connection?.state.status ?? "Not connected"}`,
-        `**Playback:** ${player.state.status}`,
-        `**Audio file:** music/song.ogg (${trackValid ? "valid Ogg Opus" : "invalid — playback disabled"})`,
+        `**Voice:** ${voiceStatus}`,
+        `**Playback:** ${playbackStatus}`,
+        `**Current track:** ${trackStatus}`,
+        `**Playlist:** ${playlist.length} valid Ogg Opus track(s)`,
         `**Target channel:** <#${VOICE_CHANNEL_ID}>`,
-        "**Loop:** Enabled",
+        "**Order:** Sequential, filename order",
+        "**Repeat:** Entire playlist",
       ].join("\n"));
     }
   } catch (error) {
