@@ -170,7 +170,8 @@ function playNextTrack() {
   if (shuttingDown || manuallyLeft || playlist.length === 0) return;
   if (!connection || connection.state.status !== VoiceConnectionStatus.Ready) return;
   if (player.state.status === AudioPlayerStatus.Playing ||
-      player.state.status === AudioPlayerStatus.Buffering) return;
+      player.state.status === AudioPlayerStatus.Buffering ||
+      player.state.status === AudioPlayerStatus.Paused) return;
 
   // Advance in stable filename order, wrapping to the first track after the last.
   currentTrackIndex = (currentTrackIndex + 1) % playlist.length;
@@ -487,7 +488,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
       const wasActive = player.state.status === AudioPlayerStatus.Playing ||
-        player.state.status === AudioPlayerStatus.Buffering;
+        player.state.status === AudioPlayerStatus.Buffering ||
+        player.state.status === AudioPlayerStatus.Paused;
       if (wasActive) {
         player.stop(true);
       } else {
