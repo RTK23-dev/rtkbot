@@ -52,6 +52,10 @@ Conversion is a preparation step on your own computer; FFmpeg is not required on
 - `/leave` — stop playback and disconnect.
 - `/reload` — rescan `music/` without restarting; the current open stream is allowed to finish.
 - `/skip` — skip the current track and advance to the next one.
+- `/pause` and `/resume` — pause or resume the current track without restarting it.
+- `/playlist page:<number>` — browse the playlist 10 tracks at a time; the current track is highlighted.
+
+Read-only and playback command replies use compact Discord embeds. Embeds are generated on demand, with no polling, image downloads, dashboard, database, or additional runtime dependencies.
 - `/eval code:<JavaScript>` — execute JavaScript in the running bot process for debugging.
 
 **Every command is restricted to the single Discord user ID configured as `OWNER_USER_ID` in `index.js`.** Other users receive a private denial, even if they have server administrator permissions. The `/eval` command runs code with access to the bot process and environment; only use it yourself and never share its output if it contains private data. The bot joins automatically on startup and stays connected while playback is idle. It reconnects after an unexpected voice disconnect, using a capped backoff after repeated failures.
@@ -63,6 +67,7 @@ Conversion is a preparation step on your own computer; FFmpeg is not required on
 - The bot does not transcode or change bitrate. If network usage is too high, prepare lower-bitrate Opus files on your own computer before uploading them. Try 64 kbps stereo as a quality/traffic starting point, then listen and measure the host's actual traffic.
 - A rough audio-payload estimate is bitrate (bits/second) × playback seconds ÷ 8. Real network usage is higher due to voice protocol and transport overhead.
 - Keep a single bot process. Do not run duplicate deployments against the same token and voice channel.
+- Embeds are created only when a command is used, so their formatting has negligible ongoing CPU and memory cost.
 
 ## Hosting
 
