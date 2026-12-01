@@ -45,11 +45,23 @@ Conversion is a preparation step on your own computer; FFmpeg is not required on
 
 ## Commands
 
+- `/status` — show voice/player state, current track, playlist counts, process memory, and uptime.
+- `/nowplaying` — show the current track and playlist position.
+- `/playlist` — show up to the first 15 playlist entries and highlight the current track.
 - `/join` — connect to the configured channel and start or resume the playlist.
 - `/leave` — stop playback and disconnect.
-- `/status` — show connection state, current track, and playlist count.
+- `/reload` — rescan `music/` without restarting; the current open stream is allowed to finish.
+- `/skip` — skip the current track and advance to the next one.
 
-The bot joins automatically on startup and stays connected while playback is idle. It reconnects after an unexpected voice disconnect. It leaves only after `/leave` or when the hosting process stops/restarts.
+The bot joins automatically on startup and stays connected while playback is idle. It reconnects after an unexpected voice disconnect, using a capped backoff after repeated failures. Playback-control commands (`/join`, `/leave`, `/reload`, and `/skip`) require the Discord **Manage Server** permission. Read-only commands are available to everyone who can use application commands in the server.
+
+## Resource guidance
+
+- `/status` reports process RSS, V8 heap usage, and process uptime. These are process measurements, not the hosting panel's total container memory.
+- The bot cannot reliably measure FadeHost's daily network quota from inside Discord. Check the FadeHost panel for actual network usage.
+- The bot does not transcode or change bitrate. If network usage is too high, prepare lower-bitrate Opus files on your own computer before uploading them. Try 64 kbps stereo as a quality/traffic starting point, then listen and measure the host's actual traffic.
+- A rough audio-payload estimate is bitrate (bits/second) × playback seconds ÷ 8. Real network usage is higher due to voice protocol and transport overhead.
+- Keep a single bot process. Do not run duplicate deployments against the same token and voice channel.
 
 ## Hosting
 
