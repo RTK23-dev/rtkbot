@@ -4,7 +4,6 @@ const {
   Events,
   GatewayIntentBits,
   MessageFlags,
-  PermissionFlagsBits,
   REST,
   Routes,
   SlashCommandBuilder,
@@ -21,9 +20,11 @@ const {
 } = require("@discordjs/voice");
 const fs = require("node:fs");
 const path = require("node:path");
+const { inspect } = require("node:util");
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const VOICE_CHANNEL_ID = "1460296255094919318";
+const OWNER_USER_ID = "1523754829611008148";
 const MUSIC_DIR = path.join(__dirname, "music");
 const RECONNECT_DELAY = 10_000;
 const READY_TIMEOUT = 45_000;
@@ -309,11 +310,11 @@ async function registerSlashCommands(guildId) {
     new SlashCommandBuilder()
       .setName("join")
       .setDescription("Join the configured voice channel and start the playlist.")
-      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+      ,
     new SlashCommandBuilder()
       .setName("leave")
       .setDescription("Stop playback and leave the voice channel.")
-      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+      ,
     new SlashCommandBuilder()
       .setName("status")
       .setDescription("Show voice connection, playlist, and resource status."),
@@ -326,29 +327,49 @@ async function registerSlashCommands(guildId) {
     new SlashCommandBuilder()
       .setName("reload")
       .setDescription("Rescan music/ without restarting the bot.")
-      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+      ,
     new SlashCommandBuilder()
       .setName("skip")
       .setDescription("Skip the current track.")
-      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+      ,
+    new SlashCommandBuilder()
+      .setName("eval")
+      .setDescription("Evaluate JavaScript (bot owner only).")
+      .addStringOption((option) => option.setName("code").setDescription("JavaScript to execute.").setRequired(true).setMaxLength(1800)),
   ].map((command) => command.toJSON());
 
   const rest = new REST({ version: "10" }).setToken(BOT_TOKEN);
   await rest.put(Routes.applicationGuildCommands(client.user.id, guildId), {
     body: commands,
   });
-  console.log("Registered /join, /leave, /status, /nowplaying, /playlist, /reload, and /skip.");
+  console.log("Registered owner-only music commands and /eval.");
 }
 
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
   try {
+    if (interaction.user.id !== OWNER_USER_ID) {
+      await interaction.reply({ content: "You are not allowed to use this bot command.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    if (["join", "leave", "reload", "skip"].includes(interaction.commandName) &&
-        !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
-      await interaction.editReply("You need the Manage Server permission to use this command.");
+    if (interaction.commandName === "eval") {
+      const code = interaction.options.getString("code", true);
+      try {
+        const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+        const execute = new AsyncFunction("client", "player", "playlist", "connection", "process", "require", code);
+        const result = await execute(client, player, playlist, connection, process, require);
+        let output = result === undefined ? "undefined" : inspect(result, { depth: 2, maxArrayLength: 30, maxStringLength: 1500 });
+        if (BOT_TOKEN) output = output.split(BOT_TOKEN).join("[REDACTED BOT TOKEN]");
+        await interaction.editReply(("Eval result:\n" + output).slice(0, 1900));
+      } catch (error) {
+        let message = error.stack || error.message || String(error);
+        if (BOT_TOKEN) message = message.split(BOT_TOKEN).join("[REDACTED BOT TOKEN]");
+        await interaction.editReply(("Eval error:\n" + message).slice(0, 1900));
+      }
       return;
     }
 
