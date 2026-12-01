@@ -309,12 +309,10 @@ async function registerSlashCommands(guildId) {
   const commands = [
     new SlashCommandBuilder()
       .setName("join")
-      .setDescription("Join the configured voice channel and start the playlist.")
-      ,
+      .setDescription("Join the configured voice channel and start the playlist."),
     new SlashCommandBuilder()
       .setName("leave")
-      .setDescription("Stop playback and leave the voice channel.")
-      ,
+      .setDescription("Stop playback and leave the voice channel."),
     new SlashCommandBuilder()
       .setName("status")
       .setDescription("Show voice connection, playlist, and resource status."),
@@ -326,12 +324,10 @@ async function registerSlashCommands(guildId) {
       .setDescription("Show the playlist and current position."),
     new SlashCommandBuilder()
       .setName("reload")
-      .setDescription("Rescan music/ without restarting the bot.")
-      ,
+      .setDescription("Rescan music/ without restarting the bot."),
     new SlashCommandBuilder()
       .setName("skip")
-      .setDescription("Skip the current track.")
-      ,
+      .setDescription("Skip the current track."),
     new SlashCommandBuilder()
       .setName("eval")
       .setDescription("Evaluate JavaScript (bot owner only).")
