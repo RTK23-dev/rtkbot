@@ -335,6 +335,9 @@ async function registerSlashCommands(guildId) {
       .setName("status")
       .setDescription("Show voice connection, playlist, and resource status."),
     new SlashCommandBuilder()
+      .setName("help")
+      .setDescription("Show available music bot commands."),
+    new SlashCommandBuilder()
       .setName("nowplaying")
       .setDescription("Show the currently playing track."),
     new SlashCommandBuilder()
@@ -401,11 +404,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
       reconnectTimer = undefined;
 
       await connectToVoice();
-      const message = player.state.status === AudioPlayerStatus.Playing
-        ? `Now playing **${displayTrackName(currentTrackName)}**.`
-        : playlist.length
-          ? "Connected successfully. The playlist is starting."
-          : "Connected, but no valid OGG/Opus tracks were found in music/.";
+      const message = player.state.status === AudioPlayerStatus.Paused
+        ? "Connected successfully, but playback is paused. Use `/resume` to continue."
+        : player.state.status === AudioPlayerStatus.Playing
+          ? `Already connected. Now playing **${displayTrackName(currentTrackName)}**.`
+          : playlist.length
+            ? "Connected successfully. The playlist is starting."
+            : "Connected, but no valid OGG/Opus tracks were found in music/.";
       await interaction.editReply({ embeds: [createEmbed("Connected to voice", message)] });
       return;
     }
@@ -426,6 +431,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
 
       await interaction.editReply({ embeds: [createEmbed("Disconnected", "Playback stopped and the bot left the voice channel. Use `/join` to reconnect.")] });
+      return;
+    }
+
+    if (interaction.commandName === "help") {
+      const embed = createEmbed("RTK Radio · Commands", "Owner-only controls for the 24/7 music player.")
+        .addFields(
+          { name: "Playback", value: "`/join` · Connect and start playback\n`/leave` · Stop and disconnect\n`/pause` · Pause the current track\n`/resume` · Resume playback\n`/skip` · Skip to the next track", inline: false },
+          { name: "Playlist", value: "`/nowplaying` · Show the current track\n`/playlist page:<number>` · Browse tracks\n`/reload` · Rescan the music folder", inline: false },
+          { name: "Diagnostics", value: "`/status` · Show connection and memory stats\n`/help` · Show this help message", inline: false },
+        );
+      await interaction.editReply({ embeds: [embed] });
       return;
     }
 
@@ -484,7 +500,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
     if (interaction.commandName === "skip") {
       if (playlist.length === 0) {
-        await interaction.editReply("The playlist is empty.");
+        await interaction.editReply({ embeds: [createEmbed("Playlist is empty", "There are no valid OGG/Opus tracks to skip to.", 0xFEE75C)] });
         return;
       }
       const wasActive = player.state.status === AudioPlayerStatus.Playing ||
