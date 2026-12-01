@@ -142,6 +142,7 @@ const player = createAudioPlayer({
 let connection;
 let connectionAttempt;
 let reconnectTimer;
+let reconnectAttempts = 0;
 let playbackTimer;
 let shuttingDown = false;
 let manuallyLeft = false;
@@ -202,7 +203,9 @@ function scheduleReconnect(delay = RECONNECT_DELAY) {
     connectToVoice().catch((error) => {
       if (shuttingDown || manuallyLeft) return;
       console.error("Voice reconnect failed:", error.stack || error.message);
-      scheduleReconnect(15_000);
+      const delay = Math.min(RECONNECT_DELAY * (2 ** reconnectAttempts), 60_000);
+      reconnectAttempts = Math.min(reconnectAttempts + 1, 6);
+      scheduleReconnect(delay);
     });
   }, delay);
   reconnectTimer.unref?.();
@@ -213,6 +216,7 @@ function watchConnection(activeConnection) {
     console.log(`Voice state: ${oldState.status} -> ${newState.status}`);
 
     if (newState.status === VoiceConnectionStatus.Ready) {
+      reconnectAttempts = 0;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
       schedulePlayback();
@@ -304,10 +308,12 @@ async function registerSlashCommands(guildId) {
   const commands = [
     new SlashCommandBuilder()
       .setName("join")
-      .setDescription("Join the configured voice channel and start the playlist."),
+      .setDescription("Join the configured voice channel and start the playlist.")
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
     new SlashCommandBuilder()
       .setName("leave")
-      .setDescription("Stop playback and leave the voice channel."),
+      .setDescription("Stop playback and leave the voice channel.")
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
     new SlashCommandBuilder()
       .setName("status")
       .setDescription("Show voice connection, playlist, and resource status."),
@@ -340,7 +346,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
   try {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    if (["reload", "skip"].includes(interaction.commandName) &&
+    if (["join", "leave", "reload", "skip"].includes(interaction.commandName) &&
         !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
       await interaction.editReply("You need the Manage Server permission to use this command.");
       return;
@@ -398,8 +404,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await interaction.editReply("The playlist is empty. Add valid Ogg Opus files to music/ and use /reload.");
         return;
       }
-      const visibleTracks = playlist.slice(0, 20).map((track, index) =>
-        (index === currentTrackIndex ? "▶ " : (index + 1) + ". ") + track.name
+      const visibleTracks = playlist.slice(0, 15).map((track, index) =>
+        (index === currentTrackIndex ? "▶ " : (index + 1) + ". ") + track.name.slice(0, 90)
       );
       const omitted = playlist.length > visibleTracks.length
         ? "\n…and " + (playlist.length - visibleTracks.length) + " more track(s)."
