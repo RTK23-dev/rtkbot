@@ -52,8 +52,9 @@ Conversion is a preparation step on your own computer; FFmpeg is not required on
 - `/leave` — stop playback and disconnect.
 - `/reload` — rescan `music/` without restarting; the current open stream is allowed to finish.
 - `/skip` — skip the current track and advance to the next one.
+- `/eval code:<JavaScript>` — execute JavaScript in the running bot process for debugging.
 
-The bot joins automatically on startup and stays connected while playback is idle. It reconnects after an unexpected voice disconnect, using a capped backoff after repeated failures. Playback-control commands (`/join`, `/leave`, `/reload`, and `/skip`) require the Discord **Manage Server** permission. Read-only commands are available to everyone who can use application commands in the server.
+**Every command is restricted to the single Discord user ID configured as `OWNER_USER_ID` in `index.js`.** Other users receive a private denial, even if they have server administrator permissions. The `/eval` command runs code with access to the bot process and environment; only use it yourself and never share its output if it contains private data. The bot joins automatically on startup and stays connected while playback is idle. It reconnects after an unexpected voice disconnect, using a capped backoff after repeated failures.
 
 ## Resource guidance
 
