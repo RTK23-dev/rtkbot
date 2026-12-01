@@ -2,7 +2,7 @@
   "name": "a-thousand-years-radio",
   "version": "1.1.0",
   "private": true,
-  "description": "A low-resource Discord bot that continuously loops a local Ogg Opus track.",
+  "description": "A low-resource Discord bot that plays a sequential Ogg Opus playlist.",
   "main": "index.js",
   "scripts": { "start": "node --max-old-space-size=128 index.js" },
   "engines": { "node": ">=22.12.0" },
