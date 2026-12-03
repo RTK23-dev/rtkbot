@@ -1,5 +1,6 @@
 const {
   ActivityType,
+  ChannelType,
   Client,
   EmbedBuilder,
   Events,
@@ -144,6 +145,8 @@ const player = createAudioPlayer({
 
 let connection;
 let connectionAttempt;
+let musicGuildId;
+const idleConnections = new Map();
 let reconnectTimer;
 let reconnectAttempts = 0;
 let playbackTimer;
@@ -357,16 +360,31 @@ async function registerSlashCommands(guildId) {
       .setDescription("Show the playlist and current position.")
       .addIntegerOption((option) => option.setName("page").setDescription("Playlist page number.").setMinValue(1).setRequired(false)),
     new SlashCommandBuilder()
+      .setName("send")
+      .setDescription("Send a message to a text channel in this server.")
+      .addChannelOption((option) => option
+        .setName("channel")
+        .setDescription("The channel to send the message to.")
+        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+        .setRequired(true))
+      .addStringOption((option) => option
+        .setName("message")
+        .setDescription("The message to send.")
+        .setRequired(true)
+        .setMaxLength(2000)),
+    new SlashCommandBuilder()
+      .setName("idle")
+      .setDescription("Join your current voice channel and stay idle."),
+    new SlashCommandBuilder()
       .setName("eval")
       .setDescription("Evaluate JavaScript (bot owner only).")
       .addStringOption((option) => option.setName("code").setDescription("JavaScript to execute.").setRequired(true).setMaxLength(1800)),
   ].map((command) => command.toJSON());
 
   const rest = new REST({ version: "10" }).setToken(BOT_TOKEN);
-  await rest.put(Routes.applicationGuildCommands(client.user.id, guildId), {
-    body: commands,
-  });
-  console.log("Registered owner-only music commands and /eval.");
+  await rest.put(Routes.applicationGuildCommands(client.user.id, guildId), { body: [] });
+  await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
+  console.log("Registered global owner-only commands.");
 }
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -394,6 +412,67 @@ client.on(Events.InteractionCreate, async (interaction) => {
         if (BOT_TOKEN) message = message.split(BOT_TOKEN).join("[REDACTED BOT TOKEN]");
         await interaction.editReply(("Eval error:\n" + message).slice(0, 1900));
       }
+      return;
+    }
+
+    if (interaction.commandName === "send") {
+      const targetChannel = interaction.options.getChannel("channel", true);
+      const message = interaction.options.getString("message", true);
+      if (!targetChannel.isTextBased() || typeof targetChannel.send !== "function") {
+        throw new Error("Choose a server text channel.");
+      }
+      await targetChannel.send({ content: message, allowedMentions: { parse: [] } });
+      await interaction.editReply({ embeds: [createEmbed("Message sent", `Sent your message to <#${targetChannel.id}>.`)] });
+      return;
+    }
+
+    if (interaction.commandName === "idle") {
+      if (!interaction.inGuild() || !interaction.guild) {
+        throw new Error("/idle can only be used inside a server.");
+      }
+      const member = await interaction.guild.members.fetch(interaction.user.id);
+      const voiceChannel = member.voice.channel;
+      if (!voiceChannel) throw new Error("Join a voice channel first, then run /idle.");
+      if (interaction.guildId === musicGuildId) {
+        throw new Error("This is the dedicated music server; its voice connection is managed automatically.");
+      }
+
+      const existing = idleConnections.get(interaction.guildId);
+      if (existing?.joinConfig.channelId === voiceChannel.id &&
+          [VoiceConnectionStatus.Ready, VoiceConnectionStatus.Connecting].includes(existing.state.status)) {
+        await interaction.editReply({ embeds: [createEmbed("Already idle", `I'm already connected to <#${voiceChannel.id}>.`)] });
+        return;
+      }
+      if (existing && existing.state.status !== VoiceConnectionStatus.Destroyed) existing.destroy();
+      idleConnections.delete(interaction.guildId);
+
+      const idleConnection = joinVoiceChannel({
+        channelId: voiceChannel.id,
+        guildId: interaction.guildId,
+        adapterCreator: interaction.guild.voiceAdapterCreator,
+        selfDeaf: true,
+      });
+      idleConnections.set(interaction.guildId, idleConnection);
+      idleConnection.on("error", (error) => {
+        console.error(`Idle voice connection error in guild ${interaction.guildId}:`, error.message);
+      });
+      idleConnection.on("stateChange", (oldState, newState) => {
+        console.log(`Idle voice state in guild ${interaction.guildId}: ${oldState.status} -> ${newState.status}`);
+        if (newState.status === VoiceConnectionStatus.Destroyed &&
+            idleConnections.get(interaction.guildId) === idleConnection) {
+          idleConnections.delete(interaction.guildId);
+        }
+      });
+
+      try {
+        await entersState(idleConnection, VoiceConnectionStatus.Ready, READY_TIMEOUT);
+      } catch (error) {
+        if (idleConnections.get(interaction.guildId) === idleConnection) idleConnections.delete(interaction.guildId);
+        if (idleConnection.state.status !== VoiceConnectionStatus.Destroyed) idleConnection.destroy();
+        throw error;
+      }
+
+      await interaction.editReply({ embeds: [createEmbed("Joined voice · Idle", `Connected to <#${voiceChannel.id}> without starting playback.`)] });
       return;
     }
 
@@ -439,6 +518,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         .addFields(
           { name: "Playback", value: "`/join` · Connect and start playback\n`/leave` · Stop and disconnect\n`/pause` · Pause the current track\n`/resume` · Resume playback\n`/skip` · Skip to the next track", inline: false },
           { name: "Playlist", value: "`/nowplaying` · Show the current track\n`/playlist page:<number>` · Browse tracks\n`/reload` · Rescan the music folder", inline: false },
+          { name: "Utilities", value: "`/send` · Send a message to a selected text channel\n`/idle` · Join your current voice channel without music", inline: false },
           { name: "Diagnostics", value: "`/status` · Show connection and memory stats\n`/help` · Show this help message", inline: false },
         );
       await interaction.editReply({ embeds: [embed] });
@@ -583,7 +663,8 @@ client.once(Events.ClientReady, async (readyClient) => {
   try {
     const targetChannel = await client.channels.fetch(VOICE_CHANNEL_ID);
     if (!targetChannel?.guild) throw new Error("Configured voice channel was not found.");
-    await registerSlashCommands(targetChannel.guild.id);
+    musicGuildId = targetChannel.guild.id;
+    await registerSlashCommands(musicGuildId);
   } catch (error) {
     console.error("Slash command registration failed:", error.stack || error.message);
   }
@@ -618,9 +699,11 @@ function shutdown() {
 
   const oldConnection = connection;
   connection = undefined;
-  if (oldConnection && oldConnection.state.status !== VoiceConnectionStatus.Destroyed) {
-    oldConnection.destroy();
+  if (oldConnection && oldConnection.state.status !== VoiceConnectionStatus.Destroyed) oldConnection.destroy();
+  for (const idleConnection of idleConnections.values()) {
+    if (idleConnection.state.status !== VoiceConnectionStatus.Destroyed) idleConnection.destroy();
   }
+  idleConnections.clear();
   client.destroy();
 }
 
