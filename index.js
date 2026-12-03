@@ -26,7 +26,10 @@ const { inspect } = require("node:util");
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const VOICE_CHANNEL_ID = "1460296255094919318";
-const OWNER_USER_ID = "1523754829611008148";
+const AUTHORIZED_USER_IDS = new Set([
+  "1523754829611008148",
+  "1503029785314459769",
+]);
 const MUSIC_DIR = path.join(__dirname, "music");
 const RECONNECT_DELAY = 10_000;
 const READY_TIMEOUT = 45_000;
@@ -137,7 +140,7 @@ let currentTrackIndex = -1;
 let currentTrackName = null;
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMessages],
 });
 const player = createAudioPlayer({
   behaviors: { noSubscriber: NoSubscriberBehavior.Pause },
@@ -387,11 +390,62 @@ async function registerSlashCommands(guildId) {
   console.log("Registered global owner-only commands.");
 }
 
+// Respond to direct bot mentions with varied, low-noise personality messages.
+// Cooldowns are intentionally in-memory: no database or background polling is needed.
+const mentionReplies = [
+  { chance: 0.35, text: "I am ItzRTK, always alive, even when real one couldn't." },
+  { chance: 0.18, text: "Still here. The playlist doesn't sleep, and neither do I." },
+  { chance: 0.14, text: "Real one may be AFK; I'm still on duty." },
+  { chance: 0.12, text: "Alive, online, and keeping the music rolling." },
+  { chance: 0.10, text: "Ping received. Your friendly neighborhood background process is alive." },
+  { chance: 0.07, text: "Even when the human logs off, the radio stays on." },
+  { chance: 0.04, text: "Present. No need to summon me every few seconds, though." },
+];
+const mentionUserCooldowns = new Map();
+const MENTION_USER_COOLDOWN = 30_000;
+const MENTION_GLOBAL_COOLDOWN = 7_000;
+let lastMentionReplyAt = 0;
+
+client.on(Events.MessageCreate, async (message) => {
+  if (!message.inGuild() || message.author.bot || message.webhookId || !client.user) return;
+  if (!message.mentions.has(client.user.id)) return;
+
+  const now = Date.now();
+  const previousUserReply = mentionUserCooldowns.get(message.author.id) ?? 0;
+  if (now - previousUserReply < MENTION_USER_COOLDOWN ||
+      now - lastMentionReplyAt < MENTION_GLOBAL_COOLDOWN) return;
+
+  mentionUserCooldowns.set(message.author.id, now);
+  lastMentionReplyAt = now;
+
+  // Keep the cooldown map bounded on long-running, low-memory hosts.
+  if (mentionUserCooldowns.size > 500) {
+    for (const [userId, timestamp] of mentionUserCooldowns) {
+      if (now - timestamp >= MENTION_USER_COOLDOWN) mentionUserCooldowns.delete(userId);
+      if (mentionUserCooldowns.size <= 400) break;
+    }
+  }
+
+  const roll = Math.random();
+  let cumulativeChance = 0;
+  const reply = mentionReplies.find((entry) => {
+    cumulativeChance += entry.chance;
+    return roll < cumulativeChance;
+  }) ?? mentionReplies[0];
+
+  await message.reply({
+    content: reply.text,
+    allowedMentions: { repliedUser: false },
+  }).catch((error) => {
+    console.error("Could not reply to bot mention:", error.message);
+  });
+});
+
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
   try {
-    if (interaction.user.id !== OWNER_USER_ID) {
+    if (!AUTHORIZED_USER_IDS.has(interaction.user.id)) {
       await interaction.reply({ content: "You are not allowed to use this bot command.", flags: MessageFlags.Ephemeral });
       return;
     }
