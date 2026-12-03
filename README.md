@@ -54,11 +54,13 @@ Conversion is a preparation step on your own computer; FFmpeg is not required on
 - `/reload` — rescan `music/` without restarting; the current open stream is allowed to finish.
 - `/skip` — skip the current track and advance to the next one.
 - `/pause` and `/resume` — pause or resume the current track without restarting it.
+- `/send channel:<channel> message:<text>` — send a message to a text channel in the current server. Mentions are suppressed to prevent accidental pings.
+- `/idle` — join the voice channel you're currently in and stay connected without playing audio. Use this in servers other than the dedicated music server.
 
 Read-only and playback command replies use compact Discord embeds. Embeds are generated on demand, with no polling, image downloads, dashboard, database, or additional runtime dependencies.
 - `/eval code:<JavaScript>` — execute JavaScript in the running bot process for debugging.
 
-**Every command is restricted to the single Discord user ID configured as `OWNER_USER_ID` in `index.js`.** Other users receive a private denial, even if they have server administrator permissions. The `/eval` command runs code with access to the bot process and environment; only use it yourself and never share its output if it contains private data. The bot joins automatically on startup and stays connected while playback is idle. `/join` reports clearly when the player is already paused; use `/resume` to continue. It reconnects after an unexpected voice disconnect, using a capped backoff after repeated failures.
+Commands are registered globally and appear in servers where the bot is installed with both the `bot` and `applications.commands` OAuth scopes. Global command updates can take time to propagate. **Every command is restricted to the single Discord user ID configured as `OWNER_USER_ID` in `index.js`.** Other users receive a private denial, even if they have server administrator permissions. The `/eval` command runs code with access to the bot process and environment; only use it yourself and never share its output if it contains private data. The bot joins its dedicated music channel automatically on startup and stays connected while playback is idle. `/join` reports clearly when the player is already paused; use `/resume` to continue. It reconnects after an unexpected voice disconnect, using a capped backoff after repeated failures.
 
 ## Resource guidance
 
