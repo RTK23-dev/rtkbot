@@ -437,6 +437,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
         throw new Error("This is the dedicated music server; its voice connection is managed automatically.");
       }
 
+      // Keep at most one auxiliary idle connection to limit voice overhead on the free host.
+      for (const [guildId, idleConnection] of idleConnections) {
+        if (guildId !== interaction.guildId) {
+          if (idleConnection.state.status !== VoiceConnectionStatus.Destroyed) idleConnection.destroy();
+          idleConnections.delete(guildId);
+        }
+      }
+
       const existing = idleConnections.get(interaction.guildId);
       if (existing?.joinConfig.channelId === voiceChannel.id &&
           [VoiceConnectionStatus.Ready, VoiceConnectionStatus.Connecting].includes(existing.state.status)) {
