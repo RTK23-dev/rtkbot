@@ -16,7 +16,7 @@ function interaction(guildId, memberChannel, selected) {
 test("all existing slash commands serialize for global guild installation", () => {
   const commands = buildCommands();
   assert.deepEqual(commands.map(c => c.name).sort(), [
-    "eval", "help", "idle", "join", "leave", "nowplaying", "pause", "play", "playlist", "queue", "reload", "replay", "resume", "send", "sessions", "skip", "status",
+    "access", "eval", "help", "idle", "join", "leave", "nowplaying", "pause", "play", "playlist", "queue", "reload", "replay", "resume", "send", "sessions", "skip", "status",
   ]);
   for (const command of commands) {
     assert.deepEqual(command.contexts, [InteractionContextType.Guild]);
@@ -66,7 +66,7 @@ test("track autocomplete is registered on play and queue add only", () => {
 
 test("autocomplete does not disclose tracks to unauthorized users or outside guilds", () => {
   const make = (id, commandName = "play", subcommand = null, focused = "track", inGuild = true) => ({
-    user: { id }, commandName, inGuild: () => inGuild,
+    user: { id }, commandName, inGuild: () => inGuild, guildId: "1111111111111111111", guild: { voiceStates: { cache: new Map() } },
     options: { getSubcommand: () => subcommand, getFocused: () => ({ name: focused }) },
   });
   const id = "1523754829611008148";
@@ -77,4 +77,13 @@ test("autocomplete does not disclose tracks to unauthorized users or outside gui
   assert.equal(canAutocomplete(make(id, "queue", "list")), false);
   assert.equal(canAutocomplete(make(id, "send")), false);
   assert.equal(canAutocomplete(make(id, "play", null, "unknown")), false);
+});
+
+test("access registration has strictly limited categories and no grant-all or operator choice", () => {
+  const access = buildCommands().find(c => c.name === "access");
+  const grant = access.options.find(o => o.name === "grant");
+  const revoke = access.options.find(o => o.name === "revoke");
+  assert.deepEqual(grant.options.find(o => o.name === "category").choices.map(c => c.value), ["playback", "queue", "voice"]);
+  assert.deepEqual(revoke.options.find(o => o.name === "category").choices.map(c => c.value), ["playback", "queue", "voice", "all"]);
+  assert.ok(revoke.options.some(o => o.name === "user_id"));
 });

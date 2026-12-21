@@ -4,3 +4,8 @@ npm-debug.log*
 .DS_Store
 
 test/.rtk-audio-*/
+
+# Local delegated permission storage (never commit host access state).
+data/
+access.json
+access.json.*.tmp

@@ -1,6 +1,6 @@
 # RTK Radio
 
-Version 1.3.0 · [Phase 3 development plan](docs/phase-3.md)
+Version 1.3.1 · [Phase 3 development plan](docs/phase-3.md)
 
 Lightweight Discord music bot. It streams local Ogg Opus tracks in filename order, loops the playlist, and can play independently in more than one server.
 
@@ -20,6 +20,7 @@ The bot automatically starts music in the original home channel on startup if it
 | `BOT_TOKEN` | Required | Discord bot token |
 | `VOICE_CHANNEL_ID` | `1460296255094919318` | Home voice channel |
 | `MAX_VOICE_SESSIONS` | `2` | Total active or connecting music/idle sessions (1–10) |
+| `ACCESS_FILE` | `data/access.json` beside the bot code | Optional persistent permissions file path |
 
 Keep the limit at 2 on a resource-constrained host until actual memory and network measurements show that more voice connections are affordable. It includes the automatic home session.
 
@@ -31,7 +32,7 @@ Keep the limit at 2 on a resource-constrained host until actual memory and netwo
 
 Each server has its own position and player. The home server continues playing when another server joins, pauses, skips, or leaves. Each new music session starts at the beginning of the playlist. A repeated /join to the same channel doesn't create a second connection; if manually paused, use /resume.
 
-Use `/idle` to connect without audio (or stop audio in an existing session without leaving). Use `/leave` to release that server's slot. Commands only affect the current server, except `/reload` (shared playlist refresh), `/sessions` (read-only overview), and unrestricted operator `/eval`.
+Use `/idle` to connect without audio (or stop audio in an existing session without leaving). Use `/leave` to release that server's slot. Commands only affect the current server, except `/reload` (shared playlist refresh), `/sessions` (private overview), and unrestricted operator `/eval`.
 
 ## Playlist
 
@@ -80,12 +81,40 @@ There is **no FFmpeg or Opus encoder required at runtime**. Keep standard 20 ms 
 | `/status` | Voice, playback, latency, retry/audio error counts and last disconnect reason; shared RSS, heap, uptime |
 | `/sessions` | List all active music and idle sessions without another connection |
 | `/send channel:<channel> message:<text>` | Send a text message without automatic pings |
-| `/help` | Show available controls |
+| `/help` | Show available controls publicly |
+| `/access grant/revoke/list` | Manage delegated permissions in this server (private operator tools) |
 | `/eval code:<JavaScript>` | Unrestricted trusted-operator debugging |
 
-Commands are registered globally, regardless of whether the home voice channel is accessible, and may take time to propagate. Only the two IDs hard-coded in `commands.js` can execute them. Replies are private. All commands are guild-only. Server administrator permissions do not bypass the ID check.
+Commands are registered globally, regardless of whether the home voice channel is accessible, and may take time to propagate. All commands are guild-only. Command names may be listed by Discord for everyone, but authorization is enforced before command execution and autocomplete.
 
-**Security:** /eval deliberately runs unrestricted JavaScript in the bot process. Both authorized IDs have complete access, including to the environment and token. It is not a sandbox; do not authorize untrusted users. `player` and `connection` refer to the current guild and may be undefined when inactive. `sessions` exposes the session manager. Default allowed mentions are suppressed, and direct bot-mention personality replies use global and per-user cooldowns.
+## Public commands and delegated permissions
+
+The two trusted operator IDs configured in `access.js` retain full access (including /access). Other users have public read-only access by default. Server administrator permissions do not bypass this policy.
+
+| Category | Commands | Who can execute | Response visibility |
+| --- | --- | --- | --- |
+| Public information | /help, /nowplaying, /playlist, /queue list | Everyone in the server | Public channel |
+| Playback | /play, /replay, /skip, /pause, /resume | Operators or members granted playback | Public channel |
+| Queue | /queue add, /queue remove, /queue clear | Operators or members granted queue | Public channel |
+| Voice | /join, /idle, /leave | Operators or members granted voice | Public channel |
+| Private operator | /access, /status, /sessions, /reload, /send, /eval | Trusted operators only; never delegable | Ephemeral (private) |
+
+Unauthorized attempts and public command cooldown notices receive private replies. Raw unexpected errors are not displayed publicly. Non-operators have a three-second per-user and one-second per-server public command cooldown; the cooldown cache is bounded.
+
+To delegate command access in the **current server**:
+
+- `/access grant user:@member category:playback` — allow playback control.
+- `/access grant user:@member category:queue` — allow changing the queue.
+- `/access grant user:@member category:voice` — allow joining, idle and leaving voice.
+- `/access list` — privately list granted users and their categories, including IDs.
+- `/access revoke category:playback user:@member` — remove a single category.
+- `/access revoke category:all user:@member` — remove all delegated access, or supply `user_id` instead of `user` to revoke someone who left.
+
+Delegated music controls require the member to be in the bot's voice channel. A member with the voice category may start a session in their own channel, but cannot move an existing session from another channel. Operators remain exempt. A playback grant does not grant queue or voice access; choose each category separately. Grant changes take effect immediately and only in the server where /access is used.
+
+Grants are saved atomically to a bounded local JSON file (50 members per server, 200 across the bot), without a database or a background process. The file is ignored by Git and contains only server IDs, member IDs and categories. It survives restarts when the host keeps that file. Some hosts replace the deployment directory on redeploy; use `ACCESS_FILE` with a persistent writable path if available. If the file is absent, delegation starts empty; if corrupt/unreadable, delegated access fails closed but trusted operators and public information commands remain available. A failed save does not change active permissions.
+
+**Security:** /eval deliberately runs unrestricted JavaScript in the bot process. Both trusted operator IDs have complete access, including to the environment and token. Delegated members can never receive /eval access. It is not a sandbox; do not authorize untrusted users. `player` and `connection` refer to the current guild and may be undefined when inactive. `sessions` exposes the session manager. Default allowed mentions are suppressed, and direct bot-mention personality replies use global and per-user cooldowns.
 
 ## Reliability and resource limits
 
@@ -104,4 +133,4 @@ Run **one bot process** for the token. Keep the default session limit. The V8 ol
 
 A constant 64 kbps audio stream sends roughly 691 MB of audio payload in 24 hours; two would send roughly 1.38 GB, before voice protocol overhead. Actual variable-bitrate audio and host measurements differ. Idle voice still has network/connection overhead. The bot cannot reliably measure FadeHost's daily network quota; check the hosting panel before raising the limit.
 
-Run `npm run check` and `npm test` before deployments. Automated tests cover command scope, channel targeting, playlist validation/order, session independence, limits, state timeouts, reconnect protection, audio errors, reload, shutdown, mode switching, queue priority and cleanup, song selection, autocomplete permissions, Ogg timing metadata, and embed size. They use simulated voice connections rather than a live Discord account.
+Run `npm run check` and `npm test` before deployments. Automated tests cover command scope, channel targeting, playlist validation/order, session independence, limits, state timeouts, reconnect protection, audio errors, reload, shutdown, mode switching, queue priority and cleanup, song selection, autocomplete permissions, delegated server/category isolation, private/public response flags, durable grant/revoke, Ogg timing metadata, and embed size. They use simulated voice connections rather than a live Discord account.

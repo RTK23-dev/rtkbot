@@ -7,7 +7,8 @@ const path = require("node:path");
 const { inspect } = require("node:util");
 const { discoverTracks, displayTrackName, resolveTrack, trackChoices, formatTime } = require("./playlist");
 const { VoiceSessions, QUEUE_LIMIT } = require("./sessions");
-const { buildCommands, isAuthorized, canAutocomplete, selectVoiceChannel } = require("./commands");
+const { buildCommands, canAutocomplete, selectVoiceChannel } = require("./commands");
+const { AccessStore, PublicCommandLimiter, CATEGORY_LABELS, authorizeInteraction, acknowledgeCommand, isAuthorized } = require("./access");
 const { trackLabel, sessionOverview, statusDetails, playbackProgress } = require("./presentation");
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
@@ -15,6 +16,7 @@ const VOICE_CHANNEL_ID = process.env.VOICE_CHANNEL_ID || "1460296255094919318";
 const MUSIC_DIR = path.join(__dirname, "music");
 const EMBED_COLOR = 0x5865F2;
 const MAX_VOICE_SESSIONS = Number(process.env.MAX_VOICE_SESSIONS || 2);
+const ACCESS_FILE = process.env.ACCESS_FILE || path.join(__dirname, "data", "access.json");
 
 if (!BOT_TOKEN) {
   console.error("Missing required environment variable: BOT_TOKEN");
@@ -27,6 +29,8 @@ if (!Number.isInteger(MAX_VOICE_SESSIONS) || MAX_VOICE_SESSIONS < 1 || MAX_VOICE
 
 let { tracks: playlist, invalidTrackCount } = discoverTracks(MUSIC_DIR);
 const sessions = new VoiceSessions({ tracks: playlist, limit: MAX_VOICE_SESSIONS });
+const access = new AccessStore(ACCESS_FILE);
+const publicLimiter = new PublicCommandLimiter();
 let homeChannel;
 let shuttingDown = false;
 
@@ -130,7 +134,7 @@ const statusLabel = (session) => session?.playbackStatus ?? "inactive";
 client.on(Events.InteractionCreate, async interaction => {
   if (interaction.isAutocomplete()) {
     try {
-      const choices = !shuttingDown && canAutocomplete(interaction)
+      const choices = !shuttingDown && canAutocomplete(interaction, access, sessions.get(interaction.guildId))
         ? trackChoices(playlist, interaction.options.getFocused()) : [];
       await interaction.respond(choices);
     } catch (error) {
@@ -139,25 +143,68 @@ client.on(Events.InteractionCreate, async interaction => {
     return;
   }
   if (!interaction.isChatInputCommand()) return;
+  let decision;
   try {
-    if (!isAuthorized(interaction.user.id)) {
-      await interaction.reply({ content: "You are not allowed to use this bot command.", flags: MessageFlags.Ephemeral });
-      return;
-    }
-    if (!interaction.inGuild() || !interaction.guild || shuttingDown) {
-      await interaction.reply({ content: "Use this command in a server while the bot is online.", flags: MessageFlags.Ephemeral });
+    if (shuttingDown) {
+      await interaction.reply({ content: "The bot is shutting down.", flags: MessageFlags.Ephemeral });
       return;
     }
 
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    decision = authorizeInteraction(interaction, access, sessions.get(interaction.guildId));
+    if (!await acknowledgeCommand(interaction, decision, publicLimiter)) return;
     const session = sessions.get(interaction.guildId);
+    // The network acknowledgement may have allowed a revoke or voice move to
+    // occur. Recheck permissions and membership before executing any action.
+    if (shuttingDown || !authorizeInteraction(interaction, access, session).allowed) {
+      await interaction.editReply("Command cancelled because access or voice state changed.");
+      return;
+    }
     const reply = (title, description, color) => interaction.editReply({ embeds: [createEmbed(title, description, color)] });
 
     switch (interaction.commandName) {
+      case "access": {
+        // The policy above requires one of the two trusted operator IDs.
+        const action = interaction.options.getSubcommand();
+        if (access.loadError) return await reply("Access storage unavailable", "Permissions are disabled until the access file is repaired or removed and the bot is restarted.", 0xFEE75C);
+        if (action === "list") {
+          const entries = access.list(interaction.guildId);
+          const pages = Math.max(1, Math.ceil(entries.length / 10));
+          const page = Math.max(1, Math.min(interaction.options.getInteger("page") ?? 1, pages));
+          const lines = entries.slice((page - 1) * 10, page * 10).map(entry =>
+            `<@${entry.userId}> (\`${entry.userId}\`) — ${entry.categories.map(c => CATEGORY_LABELS[c]).join(", ")}`);
+          const embed = createEmbed("Server access · Private", lines.length ? lines.join("\n") : "No delegated command access in this server.")
+            .addFields({ name: "Page", value: `${page}/${pages} · ${entries.length} members` },
+              { name: "Trusted operators", value: "The two configured operator IDs always retain full access. Server administrators have no automatic privileges." });
+          return await interaction.editReply({ embeds: [embed] });
+        }
+        const category = interaction.options.getString("category", true);
+        if (action === "grant") {
+          const user = interaction.options.getUser("user", true);
+          if (isAuthorized(user.id)) return await reply("Already authorized", "Trusted operators already have full access.");
+          if (user.bot) return await reply("Cannot grant access", "Choose a human server member.");
+          // Resolved members normally accompany a user option. A single REST
+          // fetch is only needed if the member was not in the interaction payload.
+          const member = interaction.options.getMember("user") ??
+            await interaction.guild.members.fetch({ user: user.id, cache: false }).catch(() => null);
+          if (!member) return await reply("Cannot grant access", "Could not verify that user is a member of this server. Try again.");
+          const changed = access.grant(interaction.guildId, user.id, category);
+          return await reply(changed ? "Access granted" : "Already granted", `<@${user.id}> · **${CATEGORY_LABELS[category]}**\nApplies only to this server. Private operator commands remain restricted.`);
+        }
+        if (action === "revoke") {
+          const user = interaction.options.getUser("user");
+          const id = interaction.options.getString("user_id");
+          if (Boolean(user) === Boolean(id)) return await reply("Choose one user", "Provide either a member or a user ID, not both.");
+          const userId = user?.id ?? id;
+          if (isAuthorized(userId)) return await reply("Cannot revoke operator", "Trusted operator IDs are configured separately.");
+          const changed = access.revoke(interaction.guildId, userId, category);
+          return await reply(changed ? "Access revoked" : "No matching grant", `<@${userId}> · **${category === "all" ? "All delegated access" : CATEGORY_LABELS[category]}**\nApplies only to this server.`);
+        }
+        return await reply("Unknown access action", "Use /access grant, revoke, or list.");
+      }
       case "join":
       case "idle": {
         const mode = interaction.commandName === "join" ? "music" : "idle";
-        const channel = selectVoiceChannel(interaction, mode, homeChannel);
+        const channel = selectVoiceChannel(interaction, mode, decision.operator ? homeChannel : null);
         if (mode === "music" && !playlist.length) {
           return await reply("Playlist is empty", "Add valid Ogg Opus files and use /reload.", 0xFEE75C);
         }
@@ -166,7 +213,7 @@ client.on(Events.InteractionCreate, async interaction => {
           active.playbackStatus === AudioPlayerStatus.Paused ? "Playback is paused; use /resume." :
           "The sequential playlist will play and loop.";
         return await reply(active.ready ? "Voice session ready" : "Voice session requested",
-          `<#${channel.id}> · **${mode === "music" ? "Music" : "Idle"}**\n${detail}\nVoice: ${active.voiceStatus}. Use /status to check progress.`);
+          `<#${channel.id}> · **${mode === "music" ? "Music" : "Idle"}**\n${detail}\nVoice: ${active.voiceStatus}. Use /nowplaying to check playback.`);
       }
       case "play": {
         const track = resolveTrack(playlist, interaction.options.getString("track", true));
@@ -246,11 +293,13 @@ Position: ${position} / ${QUEUE_LIMIT}${session.blocked ? "\nPlayback is blocked
         return await reply("Message sent", `Sent your message to <#${channel.id}>.`);
       }
       case "help": {
-        const embed = createEmbed("RTK Radio · Commands", "Playback controls apply to this server. /reload and /sessions are shared.")
+        const embed = createEmbed("RTK Radio · Commands", "Public information is available to everyone. Music controls require permission from a trusted bot operator.")
           .addFields(
-            { name: "Playback", value: "`/join [channel]` · Play the playlist\n`/idle [channel]` · Stay connected silently\n`/leave` · Stop and disconnect\n`/pause` · Pause\n`/resume` · Resume\n`/skip` · Next track\n`/play track` · Choose a song\n`/replay` · Restart current song" },
-            { name: "Playlist", value: "`/nowplaying` · Current track\n`/playlist [page]` · Browse tracks\n`/reload` · Rescan the shared local music folder\n`/queue add/list/remove/clear` · Manage upcoming tracks" },
-            { name: "Utilities", value: "`/send` · Send a message\n`/status` · Server playback and host health\n`/sessions` · List all active voice sessions\n`/eval` · Trusted operator debugging" },
+            { name: "Public", value: "`/nowplaying` · Current track\n`/playlist [page]` · Browse tracks\n`/queue list` · Upcoming songs\n`/help` · Show commands" },
+            { name: "Playback permission", value: "`/play track` · Choose a song\n`/replay` · Restart\n`/pause` · Pause\n`/resume` · Resume\n`/skip` · Next track" },
+            { name: "Queue permission", value: "`/queue add/remove/clear` · Manage upcoming tracks" },
+            { name: "Voice permission", value: "`/join [channel]` · Play the playlist\n`/idle [channel]` · Stay connected silently\n`/leave` · Disconnect" },
+            { name: "Operator tools (private)", value: "`/access`, `/status`, `/sessions`, `/reload`, `/send`, `/eval` are reserved for the configured bot operators." },
           );
         return await interaction.editReply({ embeds: [embed] });
       }
@@ -326,7 +375,11 @@ Position: ${position} / ${QUEUE_LIMIT}${session.blocked ? "\nPlayback is blocked
     }
   } catch (error) {
     console.error(`Command /${interaction.commandName} failed:`, error.stack || error.message);
-    const message = `Command failed: ${error.message}`.slice(0, 1900);
+    // Public replies must never leak raw host paths, stack traces, or internal
+    // error details. Keep useful known validation messages, otherwise generic.
+    const publicMessage = /^(Queue is full \(10 tracks\)\.|Start a music session with \/join first\.|That track is no longer in the playlist\.|Join a regular voice channel in this server or select one using the channel option\.|I need View Channel, Connect and \(for music\) Speak permissions, and room in that voice channel\.|Voice session limit reached \(\d+\)\. Use \/leave in another server first\.)$/.test(error.message)
+      ? error.message : "The command could not be completed. Please try again or ask a bot operator.";
+    const message = decision?.private ? `Command failed: ${error.message}`.slice(0, 1900) : publicMessage;
     if (interaction.deferred || interaction.replied) await interaction.editReply(message).catch(() => {});
     else await interaction.reply({ content: message, flags: MessageFlags.Ephemeral }).catch(() => {});
   }

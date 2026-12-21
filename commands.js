@@ -1,26 +1,43 @@
 const { ApplicationIntegrationType, ChannelType, InteractionContextType, SlashCommandBuilder } = require("discord.js");
 
-const AUTHORIZED_USER_IDS = new Set([
-  "1523754829611008148",
-  "1503029785314459769",
-]);
-
-function isAuthorized(userId) { return AUTHORIZED_USER_IDS.has(userId); }
+const { GRANT_CATEGORIES, CATEGORY_LABELS, isAuthorized, authorizeInteraction } = require("./access");
 
 function trackOption(option) {
   return option.setName("track").setDescription("Choose a local song by name or playlist number.")
     .setRequired(true).setMaxLength(100).setAutocomplete(true);
 }
 
-function canAutocomplete(interaction) {
-  return isAuthorized(interaction.user.id) && interaction.inGuild() &&
-    (interaction.commandName === "play" ||
-      (interaction.commandName === "queue" && interaction.options.getSubcommand(false) === "add")) &&
-    interaction.options.getFocused(true).name === "track";
+function canAutocomplete(interaction, store, session) {
+  // Authorization is checked here as well as on actual command execution.
+  if (!interaction.inGuild() ||
+      !(interaction.commandName === "play" ||
+        (interaction.commandName === "queue" && interaction.options.getSubcommand(false) === "add")) ||
+      interaction.options.getFocused(true).name !== "track") return false;
+  return authorizeInteraction(interaction, store, session).allowed;
+}
+
+function accessUser(option) {
+  return option.setName("user").setDescription("Server member to manage.").setRequired(true);
+}
+function accessCategory(option, revokeAll = false) {
+  const choices = GRANT_CATEGORIES.map(category => ({ name: CATEGORY_LABELS[category], value: category }));
+  if (revokeAll) choices.push({ name: "All delegated access", value: "all" });
+  return option.setName("category").setDescription("Command category.").setRequired(true).addChoices(choices);
 }
 
 function buildCommands() {
   return [
+    new SlashCommandBuilder()
+      .setName("access")
+      .setDescription("Privately grant, revoke, or list server command permissions (operators only).")
+      .addSubcommand(sub => sub.setName("grant").setDescription("Grant one category to a member in this server.")
+        .addUserOption(accessUser).addStringOption(option => accessCategory(option)))
+      .addSubcommand(sub => sub.setName("revoke").setDescription("Revoke a category or all delegated permissions.")
+        .addStringOption(option => accessCategory(option, true))
+        .addUserOption(option => option.setName("user").setDescription("Member to revoke.").setRequired(false))
+        .addStringOption(option => option.setName("user_id").setDescription("User ID instead of a member (e.g. someone who left).").setMinLength(17).setMaxLength(20).setRequired(false)))
+      .addSubcommand(sub => sub.setName("list").setDescription("List current server permissions privately.")
+        .addIntegerOption(option => option.setName("page").setDescription("Permission list page.").setMinValue(1))),
     new SlashCommandBuilder()
       .setName("join")
       .setDescription("Play the playlist in your voice channel or a selected channel.")
