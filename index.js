@@ -5,9 +5,10 @@ const {
 const { AudioPlayerStatus } = require("@discordjs/voice");
 const path = require("node:path");
 const { inspect } = require("node:util");
-const { discoverTracks, displayTrackName } = require("./playlist");
-const { VoiceSessions } = require("./sessions");
-const { buildCommands, isAuthorized, selectVoiceChannel } = require("./commands");
+const { discoverTracks, displayTrackName, resolveTrack, trackChoices, formatTime } = require("./playlist");
+const { VoiceSessions, QUEUE_LIMIT } = require("./sessions");
+const { buildCommands, isAuthorized, canAutocomplete, selectVoiceChannel } = require("./commands");
+const { trackLabel, sessionOverview, statusDetails, playbackProgress } = require("./presentation");
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const VOICE_CHANNEL_ID = process.env.VOICE_CHANNEL_ID || "1460296255094919318";
@@ -124,10 +125,19 @@ client.on(Events.MessageCreate, async (message) => {
 });
 
 
-
 const statusLabel = (session) => session?.playbackStatus ?? "inactive";
 
 client.on(Events.InteractionCreate, async interaction => {
+  if (interaction.isAutocomplete()) {
+    try {
+      const choices = !shuttingDown && canAutocomplete(interaction)
+        ? trackChoices(playlist, interaction.options.getFocused()) : [];
+      await interaction.respond(choices);
+    } catch (error) {
+      console.warn("Track autocomplete failed:", error.message);
+    }
+    return;
+  }
   if (!interaction.isChatInputCommand()) return;
   try {
     if (!isAuthorized(interaction.user.id)) {
@@ -157,6 +167,52 @@ client.on(Events.InteractionCreate, async interaction => {
           "The sequential playlist will play and loop.";
         return await reply(active.ready ? "Voice session ready" : "Voice session requested",
           `<#${channel.id}> · **${mode === "music" ? "Music" : "Idle"}**\n${detail}\nVoice: ${active.voiceStatus}. Use /status to check progress.`);
+      }
+      case "play": {
+        const track = resolveTrack(playlist, interaction.options.getString("track", true));
+        if (!track) return await reply("Track not found", "Choose a song from autocomplete or enter its playlist number.", 0xFEE75C);
+        if (!session?.playNow(track.name)) return await reply("Start music first", "Use /join in this server, then choose a song.");
+        return await reply("♫ Track selected", `**${trackLabel(track)}**
+${session.ready ? "Starting now." : "Will start when voice is ready."}
+The normal playlist continues from this song after any queued tracks.`);
+      }
+      case "replay": {
+        const track = session?.currentTrack;
+        if (!session?.replay()) return await reply("Cannot replay", "No current playlist track to restart.");
+        return await reply("♫ Replaying", `**${trackLabel(track)}**
+Restarting in this server only.`);
+      }
+      case "queue": {
+        if (!session || session.mode !== "music") return await reply("Start music first", "Use /join in this server to manage its queue.");
+        const action = interaction.options.getSubcommand();
+        if (action === "add") {
+          const track = resolveTrack(playlist, interaction.options.getString("track", true));
+          if (!track) return await reply("Track not found", "Choose a song from autocomplete or enter its playlist number.", 0xFEE75C);
+          const position = session.queueTrack(track.name);
+          return await reply("Added to queue", `**${trackLabel(track)}**
+Position: ${position} / ${QUEUE_LIMIT}${session.blocked ? "\nPlayback is blocked by audio errors. Use /play, /skip or /reload to retry." : ""}`);
+        }
+        if (action === "remove") {
+          const removed = session.removeQueued(interaction.options.getInteger("position", true));
+          return await reply(removed ? "Removed from queue" : "Invalid position", removed ? displayTrackName(removed).slice(0, 120) : "Use /queue list to see valid positions.");
+        }
+        if (action === "clear") return await reply("Queue cleared", `Removed ${session.clearQueue()} upcoming tracks. The current song continues.`);
+        const lines = session.queue.map((name, i) => {
+          const track = playlist.find(t => t.name === name);
+          return `${i + 1}. ${trackLabel(track)}`;
+        });
+        const embed = createEmbed(`♫ Queue · ${session.queue.length}/${QUEUE_LIMIT}`,
+          lines.length ? lines.join("\n") : "No requests queued. The sequential playlist will continue.")
+          .addFields({ name: "Now playing", value: trackLabel(session.currentTrack) });
+        return await interaction.editReply({ embeds: [embed] });
+      }
+      case "sessions": {
+        const active = [...sessions.sessions.values()];
+        const music = active.filter(s => s.mode === "music").length;
+        const embed = createEmbed("Active voice sessions", `**${active.length}/${sessions.limit}** connections · ${music} music · ${active.length - music} idle`);
+        if (active.length) embed.addFields(active.map(sessionOverview));
+        else embed.addFields({ name: "No active sessions", value: "Use /join or /idle in a server." });
+        return await interaction.editReply({ embeds: [embed] });
       }
       case "leave": {
         const left = sessions.leave(interaction.guildId);
@@ -190,22 +246,24 @@ client.on(Events.InteractionCreate, async interaction => {
         return await reply("Message sent", `Sent your message to <#${channel.id}>.`);
       }
       case "help": {
-        const embed = createEmbed("RTK Radio · Commands", "Controls apply to the server you're in, except /reload.")
+        const embed = createEmbed("RTK Radio · Commands", "Playback controls apply to this server. /reload and /sessions are shared.")
           .addFields(
-            { name: "Playback", value: "`/join [channel]` · Play the playlist\n`/idle [channel]` · Stay connected silently\n`/leave` · Stop and disconnect\n`/pause` · Pause\n`/resume` · Resume\n`/skip` · Next track" },
-            { name: "Playlist", value: "`/nowplaying` · Current track\n`/playlist [page]` · Browse tracks\n`/reload` · Rescan the shared local music folder" },
-            { name: "Utilities", value: "`/send` · Send a message\n`/status` · Server playback and host health\n`/eval` · Trusted operator debugging" },
+            { name: "Playback", value: "`/join [channel]` · Play the playlist\n`/idle [channel]` · Stay connected silently\n`/leave` · Stop and disconnect\n`/pause` · Pause\n`/resume` · Resume\n`/skip` · Next track\n`/play track` · Choose a song\n`/replay` · Restart current song" },
+            { name: "Playlist", value: "`/nowplaying` · Current track\n`/playlist [page]` · Browse tracks\n`/reload` · Rescan the shared local music folder\n`/queue add/list/remove/clear` · Manage upcoming tracks" },
+            { name: "Utilities", value: "`/send` · Send a message\n`/status` · Server playback and host health\n`/sessions` · List all active voice sessions\n`/eval` · Trusted operator debugging" },
           );
         return await interaction.editReply({ embeds: [embed] });
       }
       case "nowplaying": {
         if (!session?.currentTrackName) return await reply("Nothing playing", "Start playback in this server with /join.");
         const position = session.currentTrackIndex;
-        const embed = createEmbed("♫ Now Playing", `**${displayTrackName(session.currentTrackName)}**`)
+        const embed = createEmbed("♫ Now Playing", `**${displayTrackName(session.currentTrackName).slice(0, 200)}**\n${playbackProgress(session)}`)
           .addFields(
             { name: "Track", value: position < 0 ? "Removed from playlist" : `${position + 1} / ${playlist.length}`, inline: true },
             { name: "Playback", value: statusLabel(session), inline: true },
             { name: "Format", value: "OGG • Opus", inline: true },
+            { name: "Up next", value: trackLabel(session.upcomingTrack), inline: false },
+            { name: "Queued", value: `${session.queue.length}/${QUEUE_LIMIT}`, inline: true },
           );
         return await interaction.editReply({ embeds: [embed] });
       }
@@ -213,20 +271,23 @@ client.on(Events.InteractionCreate, async interaction => {
         if (!playlist.length) return await reply("Playlist is empty", "Add Ogg Opus files to music/, then use /reload.");
         const pageSize = 10;
         const pages = Math.ceil(playlist.length / pageSize);
-        const page = Math.min(interaction.options.getInteger("page") ?? 1, pages);
+        const page = Math.max(1, Math.min(interaction.options.getInteger("page") ?? 1, pages));
         const start = (page - 1) * pageSize;
         const lines = playlist.slice(start, start + pageSize).map((track, offset) => {
-          const line = `${start + offset + 1}. ${displayTrackName(track.name)}`;
+          const line = `${start + offset + 1}. ${trackLabel(track)}`;
           return track.name === session?.currentTrackName ? `▶ **${line}**` : line;
         });
         const embed = createEmbed(`♫ Playlist · ${playlist.length} tracks`, lines.join("\n"))
           .addFields({ name: "Page", value: `${page} / ${pages}`, inline: true });
+        if (playlist.every(track => track.durationMs > 0)) {
+          embed.addFields({ name: "Approx. playlist duration", value: formatTime(playlist.reduce((total, track) => total + track.durationMs, 0)), inline: true });
+        }
         return await interaction.editReply({ embeds: [embed] });
       }
       case "reload": {
         ({ tracks: playlist, invalidTrackCount } = discoverTracks(MUSIC_DIR));
         sessions.reload(playlist);
-        return await reply("Playlist refreshed", `**${playlist.length} valid** · **${invalidTrackCount} rejected**\nAll servers share the updated list; current streams can finish naturally.`);
+        return await reply("Playlist refreshed", `**${playlist.length} valid** · **${invalidTrackCount} rejected**\nAll servers share the updated list; current streams can finish naturally. Removed songs were pruned from queues.`);
       }
       case "skip": {
         const skipped = session?.skip();
@@ -249,13 +310,14 @@ client.on(Events.InteractionCreate, async interaction => {
           .addFields(
             { name: "Voice", value: session?.voiceStatus ?? "Not connected", inline: true },
             { name: "Playback", value: statusLabel(session), inline: true },
-            { name: "Current track", value: session?.currentTrackName ? displayTrackName(session.currentTrackName) : "None", inline: true },
+            { name: "Current track", value: trackLabel(session?.currentTrack), inline: true },
             { name: "Playlist", value: `${playlist.length} valid · ${invalidTrackCount} rejected`, inline: true },
             { name: "Voice channel", value: session ? `<#${session.channelId}>` : "None", inline: true },
             { name: "Voice sessions", value: `${sessions.sessions.size} / ${sessions.limit}`, inline: true },
             { name: "Memory (RSS)", value: mb(memory.rss), inline: true },
             { name: "V8 heap", value: `${mb(memory.heapUsed)} / ${mb(memory.heapTotal)}`, inline: true },
             { name: "Uptime", value: uptime, inline: true },
+            ...statusDetails(session, sessions.lastEnd(interaction.guildId)),
           );
         return await interaction.editReply({ embeds: [embed] });
       }
@@ -271,9 +333,9 @@ client.on(Events.InteractionCreate, async interaction => {
 });
 
 // Release resources when the bot is removed from a server or a voice channel is deleted.
-client.on(Events.GuildDelete, guild => sessions.leave(guild.id));
+client.on(Events.GuildDelete, guild => sessions.leave(guild.id, "Bot removed from server"));
 client.on(Events.ChannelDelete, channel => {
-  if (channel.guild && sessions.get(channel.guild.id)?.channelId === channel.id) sessions.leave(channel.guild.id);
+  if (channel.guild && sessions.get(channel.guild.id)?.channelId === channel.id) sessions.leave(channel.guild.id, "Voice channel deleted");
 });
 // Keep the retry target in sync when Discord moves the bot, without initiating a second join.
 client.on(Events.VoiceStateUpdate, (oldState, newState) => {
@@ -283,7 +345,7 @@ client.on(Events.VoiceStateUpdate, (oldState, newState) => {
   if (newState.channel) session.channel = newState.channel;
   else if (oldState.channelId && session.connection && oldState.channelId === session.channelId) {
     // An actual gateway removal (e.g. a moderator disconnect) is not an invitation to rejoin.
-    sessions.leave(newState.guild.id);
+    sessions.leave(newState.guild.id, "Discord removed the bot from voice");
   }
 });
 

@@ -1,5 +1,7 @@
 # RTK Radio
 
+Version 1.3.0 · [Phase 3 development plan](docs/phase-3.md)
+
 Lightweight Discord music bot. It streams local Ogg Opus tracks in filename order, loops the playlist, and can play independently in more than one server.
 
 ## Setup and deployment
@@ -29,7 +31,7 @@ Keep the limit at 2 on a resource-constrained host until actual memory and netwo
 
 Each server has its own position and player. The home server continues playing when another server joins, pauses, skips, or leaves. Each new music session starts at the beginning of the playlist. A repeated /join to the same channel doesn't create a second connection; if manually paused, use /resume.
 
-Use `/idle` to connect without audio (or stop audio in an existing session without leaving). Use `/leave` to release that server's slot. Commands only affect the current server, except `/reload`, whose shared playlist refresh applies to all sessions, and unrestricted operator `/eval`.
+Use `/idle` to connect without audio (or stop audio in an existing session without leaving). Use `/leave` to release that server's slot. Commands only affect the current server, except `/reload` (shared playlist refresh), `/sessions` (read-only overview), and unrestricted operator `/eval`.
 
 ## Playlist
 
@@ -52,6 +54,14 @@ ffmpeg -i input.mp3 -vn -c:a libopus -b:a 64k -ac 2 -ar 48000 -application audio
 
 There is **no FFmpeg or Opus encoder required at runtime**. Keep standard 20 ms Opus frames; the bot sends the existing packets directly.
 
+## Song selection and temporary queue
+
+- Run `/join` first. Then `/play track:<song>` lets you choose a local song from autocomplete, enter its playlist number, or type its exact displayed name. It replaces the current track without creating another connection. If voice is still connecting, it waits for readiness.
+- `/replay` restarts the current track from the beginning, including a queued track, without changing the sequential position or queue.
+- `/queue add track:<song>`, `/queue list`, `/queue remove position:<number>` and `/queue clear` manage up to 10 upcoming requests per server. Queued tracks play in first-in-first-out order before the normal playlist resumes. For example, if song 1 is playing and you queue song 4, the order becomes 1 → 4 → 2 → 3 → 4 → 1. A direct /play instead sets the normal playlist position to the chosen song.
+- /skip advances to the next queued song (when present), otherwise the next sequential song. /reload removes missing tracks from queues. /idle, /leave and a process restart discard the temporary queue.
+- /nowplaying includes elapsed time, approximate duration and the next track. Durations are estimated from the Opus identification header and matching final Ogg page with at most two bounded reads per file; files with no suitable final page display an unknown duration. Progress updates only when the command is invoked.
+
 ## Commands
 
 | Command | Behavior |
@@ -60,11 +70,15 @@ There is **no FFmpeg or Opus encoder required at runtime**. Keep standard 20 ms 
 | `/idle [channel]` | Join or stay in voice without music |
 | `/leave` | Stop and disconnect from this server; cancel pending reconnects |
 | `/pause`, `/resume` | Pause/resume this server |
-| `/skip` | Advance this server's playlist |
+| `/skip` | Advance this server's playlist or queued requests |
+| `/play track:<song>` | Select a local song immediately (requires /join) |
+| `/replay` | Restart the current playlist track |
+| `/queue add/list/remove/clear` | Manage up to 10 upcoming song requests per server |
 | `/nowplaying` | Show this server's current track |
 | `/playlist [page]` | Browse the shared playlist (10 tracks per page) |
 | `/reload` | Rescan the local music folder for all servers |
-| `/status` | Voice and playback in this guild; total session count, RSS, heap, uptime |
+| `/status` | Voice, playback, latency, retry/audio error counts and last disconnect reason; shared RSS, heap, uptime |
+| `/sessions` | List all active music and idle sessions without another connection |
 | `/send channel:<channel> message:<text>` | Send a text message without automatic pings |
 | `/help` | Show available controls |
 | `/eval code:<JavaScript>` | Unrestricted trusted-operator debugging |
@@ -80,9 +94,9 @@ Commands are registered globally, regardless of whether the home voice channel i
 - No periodic playback polling; voice and audio events drive state changes.
 - Normal Signalling and Connecting states get up to 45 seconds to become ready. Transient failures use bounded exponential backoff (10–60 seconds, up to four retries). Repeated rapid disconnect/signalling transitions stop the affected session rather than rejoin indefinitely; /join explicitly starts it again.
 - A Discord 4014 disconnect gets a short opportunity for natural recovery, not an automatic forced rejoin. Moderator removal, deleted channels, server removal, /leave and shutdown clean up state and pending timers.
-- Broken streams are skipped with a delay. If every track fails consecutively, playback stops until /reload, /skip or /join rather than repeatedly hammering disk.
+- Broken streams are skipped with a delay. If every distinct playlist track fails since the last successful playback, playback stops until /reload, /skip, /play or /join rather than repeatedly hammering disk. Duplicate queued requests do not count as different failed tracks.
 - Message and reaction history caches are disabled; guild member caches are limited while retaining the bot member and voice-state caches.
-- Embeds are generated on demand, and mention cooldowns are bounded in memory.
+- Embeds are generated on demand, track metadata reads are bounded, queues are capped at 10 names per active guild, and mention cooldowns are bounded in memory. /status retains at most 20 recent session-end summaries; queues and diagnostic history are not persisted.
 
 ## Hosting and validation
 
@@ -90,4 +104,4 @@ Run **one bot process** for the token. Keep the default session limit. The V8 ol
 
 A constant 64 kbps audio stream sends roughly 691 MB of audio payload in 24 hours; two would send roughly 1.38 GB, before voice protocol overhead. Actual variable-bitrate audio and host measurements differ. Idle voice still has network/connection overhead. The bot cannot reliably measure FadeHost's daily network quota; check the hosting panel before raising the limit.
 
-Run `npm run check` and `npm test` before deployments. Automated tests cover command scope, channel targeting, playlist validation/order, session independence, limits, state timeouts, reconnect protection, audio errors, reload, shutdown, and mode switching. They use simulated voice connections rather than a live Discord account.
+Run `npm run check` and `npm test` before deployments. Automated tests cover command scope, channel targeting, playlist validation/order, session independence, limits, state timeouts, reconnect protection, audio errors, reload, shutdown, mode switching, queue priority and cleanup, song selection, autocomplete permissions, Ogg timing metadata, and embed size. They use simulated voice connections rather than a live Discord account.

@@ -1,13 +1,13 @@
 {
   "name": "a-thousand-years-radio",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "A low-resource Discord bot that plays a sequential Ogg Opus playlist.",
   "main": "index.js",
   "scripts": {
     "start": "node --max-old-space-size=128 index.js",
     "test": "node --test",
-    "check": "node --check index.js && node --check commands.js && node --check sessions.js && node --check playlist.js"
+    "check": "node --check index.js && node --check commands.js && node --check sessions.js && node --check playlist.js && node --check presentation.js"
   },
   "engines": {
     "node": ">=22.12.0"

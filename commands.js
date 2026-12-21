@@ -7,6 +7,18 @@ const AUTHORIZED_USER_IDS = new Set([
 
 function isAuthorized(userId) { return AUTHORIZED_USER_IDS.has(userId); }
 
+function trackOption(option) {
+  return option.setName("track").setDescription("Choose a local song by name or playlist number.")
+    .setRequired(true).setMaxLength(100).setAutocomplete(true);
+}
+
+function canAutocomplete(interaction) {
+  return isAuthorized(interaction.user.id) && interaction.inGuild() &&
+    (interaction.commandName === "play" ||
+      (interaction.commandName === "queue" && interaction.options.getSubcommand(false) === "add")) &&
+    interaction.options.getFocused(true).name === "track";
+}
+
 function buildCommands() {
   return [
     new SlashCommandBuilder()
@@ -14,6 +26,24 @@ function buildCommands() {
       .setDescription("Play the playlist in your voice channel or a selected channel.")
       .addChannelOption(option => option.setName("channel").setDescription("Voice channel in this server.")
         .addChannelTypes(ChannelType.GuildVoice).setRequired(false)),
+    new SlashCommandBuilder()
+      .setName("play")
+      .setDescription("Play a specific local song in this server's music session.")
+      .addStringOption(trackOption),
+    new SlashCommandBuilder()
+      .setName("replay")
+      .setDescription("Restart the current song in this server."),
+    new SlashCommandBuilder()
+      .setName("queue")
+      .setDescription("Manage this server's upcoming songs.")
+      .addSubcommand(sub => sub.setName("add").setDescription("Queue a song to play next.").addStringOption(trackOption))
+      .addSubcommand(sub => sub.setName("list").setDescription("View queued songs."))
+      .addSubcommand(sub => sub.setName("remove").setDescription("Remove a queued song by position.")
+        .addIntegerOption(option => option.setName("position").setDescription("Queue position.").setMinValue(1).setMaxValue(10).setRequired(true)))
+      .addSubcommand(sub => sub.setName("clear").setDescription("Clear queued songs without stopping the current track.")),
+    new SlashCommandBuilder()
+      .setName("sessions")
+      .setDescription("View active music and idle voice sessions across servers."),
     new SlashCommandBuilder()
       .setName("leave")
       .setDescription("Stop playback and leave the voice channel."),
@@ -81,4 +111,4 @@ function selectVoiceChannel(interaction, mode, homeChannel) {
   return channel;
 }
 
-module.exports = { buildCommands, isAuthorized, selectVoiceChannel };
+module.exports = { buildCommands, isAuthorized, canAutocomplete, selectVoiceChannel };
